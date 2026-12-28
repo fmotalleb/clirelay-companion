@@ -27,7 +27,7 @@ type setupOptions struct {
 func (a application) setup(ctx context.Context, args []string) error {
 	f := a.flags("setup")
 	o := setupOptions{}
-	f.StringVar(&o.conf.Portal, "portal", "", "HTTPS CLIRelay portal URL")
+	f.StringVar(&o.conf.Portal, "portal", "", "HTTP or HTTPS CLIRelay portal URL")
 	f.StringVar(&o.conf.Username, "username", "", "CLIRelay username")
 	f.IntVar(&o.conf.Port, "port", vault.DefaultPort, "loopback REST port")
 	f.BoolVar(&o.conf.Monitor, "monitor", true, "enable quota monitoring")
@@ -70,6 +70,9 @@ func (a application) setup(ctx context.Context, args []string) error {
 	}
 	if err := o.conf.Validate(); err != nil {
 		return err
+	}
+	if strings.HasPrefix(o.conf.Portal, "http://") {
+		fmt.Fprintln(a.err, "Warning: HTTP sends your password, session tokens, and API keys without transport encryption.")
 	}
 	password, err := a.secret("Password: ", !o.noninteractive)
 	if err != nil {

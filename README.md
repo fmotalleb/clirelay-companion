@@ -4,7 +4,9 @@
 
 ## Set up
 
-Run `cliagent.exe setup` on Windows or `./cliagent setup` on Linux from the downloaded binary. Enter the portal URL, username, and password. The agent accepts the portal page URL ending in `/manage/apikey-lookup` or the HTTPS deployment base. It validates the account before saving. The portal password is discarded after sign-in.
+Run `cliagent.exe setup` on Windows or `./cliagent setup` on Linux from the downloaded binary. Enter the portal URL, username, and password. The agent accepts an HTTP or HTTPS deployment base or the portal page URL ending in `/manage/apikey-lookup`. It validates the account before saving. The portal password is discarded after sign-in.
+
+The agent preserves the URL scheme for portal requests and the Codex gateway. For example, `http://localhost:8317` produces `http://localhost:8317/v1/`. HTTP sends passwords, session tokens, and API keys without transport encryption. Use HTTPS over untrusted networks.
 
 On Windows, setup adds the installed binary's directory to the current user's `PATH`. On Linux, setup installs `~/.local/bin/cliagent`. If your login doesn't include that directory on `PATH`, add it to your login configuration or explicitly run `sudo ./cliagent install-command --system` to install it in `/usr/local/bin`.
 

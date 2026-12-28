@@ -21,13 +21,22 @@ import (
 )
 
 func TestSetupRefreshAndDaemonCache(t *testing.T) {
+	t.Run("https", func(t *testing.T) { testSetupRefreshAndDaemonCache(t, true) })
+	t.Run("http", func(t *testing.T) { testSetupRefreshAndDaemonCache(t, false) })
+}
+
+func testSetupRefreshAndDaemonCache(t *testing.T, useTLS bool) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+filepath.Join(home, "missing-bus"))
 	port := unusedPort(t)
 	var refreshes, summaries atomic.Int32
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	newServer := httptest.NewServer
+	if useTLS {
+		newServer = httptest.NewTLSServer
+	}
+	server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/v0/portal/auth/login":
@@ -119,6 +128,10 @@ func TestSetupRefreshAndDaemonCache(t *testing.T) {
 		"--username", "sample-user", "--port", strconv.Itoa(port), "--vault-key-file", keyFile}, input, &stdout, &stderr)
 	if exit != 0 {
 		t.Fatalf("setup failed: %s", stderr.String())
+	}
+	wantWarning := !useTLS
+	if bytes.Contains(stderr.Bytes(), []byte("without transport encryption")) != wantWarning {
+		t.Fatalf("unexpected transport warning: %s", stderr.String())
 	}
 	bin := filepath.Join(home, ".local", "bin", "cliagent")
 	info, err := os.Stat(bin)

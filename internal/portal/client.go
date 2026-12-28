@@ -25,9 +25,9 @@ type Client struct {
 
 func BaseURL(raw string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil ||
 		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" {
-		return "", errors.New("use an HTTPS portal URL without credentials, query, or fragment")
+		return "", errors.New("use an HTTP or HTTPS portal URL without credentials, query, or fragment")
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
 	for _, suffix := range []string{"/manage/apikey-lookup", "/manage"} {
