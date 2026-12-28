@@ -25,12 +25,15 @@ import (
 func TestConfigureWhileDaemonIsRunning(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("CODEX_HOME", home)
+	t.Setenv("HOME", home)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v0/management/public/usage/summary":
 			io.WriteString(w, `{"found":true}`)
+		case "/v0/portal/auth/login":
+			writeSession(w, "test", "refresh", time.Now().Add(time.Hour))
 		case "/v0/portal/auth/me":
-			io.WriteString(w, `{"user":{"id":"u"}}`)
+			io.WriteString(w, `{"user":{"id":"user-a"}}`)
 		case "/v0/portal/api-keys":
 			io.WriteString(w, `{"items":[{"id":"one","is_default":true},{"id":"two","quota-limits":{"requests":{"day":20}},"quota-usage":{"total":{"requests":{"day":4}}}}]}`)
 		case "/v0/portal/api-keys/one/secret", "/v0/portal/api-keys/two/secret":
@@ -60,7 +63,7 @@ func TestConfigureWhileDaemonIsRunning(t *testing.T) {
 	port := unusedPort(t)
 	data := &vault.Data{
 		Config: vault.Config{Portal: server.URL, Username: "test", Port: port, Threshold: 15, Monitor: false},
-		Token:  "test-token", Session: portal.Session{User: portal.Account{ID: "u"}, Access: "test", Expires: time.Now().Add(time.Hour)},
+		Token:  "test-token", Session: portal.Session{User: portal.Account{ID: "user-a"}, Access: "test", Expires: time.Now().Add(time.Hour)},
 	}
 	if err := store.Save(data); err != nil {
 		t.Fatal(err)
@@ -156,6 +159,32 @@ func TestConfigureWhileDaemonIsRunning(t *testing.T) {
 	}
 	if err := run("codex", "status"); err != nil {
 		t.Fatal(err)
+	}
+	// Repeat setup with a running daemon. First inherit the older desktop
+	// registration, then reuse the newly saved preferences without flags.
+	for _, args := range [][]string{
+		{"setup", "--non-interactive", "--codex-cli", "--profile", "work"},
+		{"setup", "--non-interactive"},
+	} {
+		cli.reader = bufio.NewReader(strings.NewReader("synthetic-password\n"))
+		if err := run(args...); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := store.Reload()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.Setup == nil || !saved.Setup.Desktop || !saved.Setup.CLI || saved.Setup.Service ||
+			saved.Config.Port != port || saved.Config.Monitor || saved.Config.KeyID != "two" ||
+			saved.Codex == nil || saved.Codex.Profile != "work" || saved.Codex.Model != "model-9" {
+			t.Fatal("setup did not remember the existing settings")
+		}
+		for _, file := range []string{"work.config.toml", "config.toml"} {
+			raw, err := os.ReadFile(filepath.Join(home, file))
+			if err != nil || !bytes.Contains(raw, []byte("model_provider = 'work'")) {
+				t.Fatalf("incorrect shared provider in %s: %s, %v", file, raw, err)
+			}
+		}
 	}
 	if err := run("config", "update", "--monitor=true"); err != nil {
 		t.Fatal(err)

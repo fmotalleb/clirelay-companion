@@ -17,7 +17,6 @@ import (
 	"github.com/pelletier/go-toml/v2/unstable"
 )
 
-const ProviderID = "clirelay-companion"
 const ProfileName = "clirelay"
 const begin = "# Begin cliagent provider\n"
 const end = "# End cliagent provider\n"
@@ -36,6 +35,14 @@ func Home() (string, error) {
 var validName = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
 func ValidateProfile(name string) error {
+	switch name {
+	case "openai", "ollama", "lmstudio", "amazon-bedrock", "amazon-bedrock-runtime", "gcp":
+		return errors.New("that name is reserved for a built-in Codex provider, choose another --profile")
+	}
+	return validateFilename(name)
+}
+
+func validateFilename(name string) error {
 	if !validName.MatchString(name) || !filepath.IsLocal(name+".config.toml") || len(name) > 240 {
 		return errors.New("use letters, digits, underscores or hyphens for the Codex profile name")
 	}
@@ -85,8 +92,13 @@ func document(raw []byte) (map[string]any, error) {
 }
 
 func provider(state *vault.CodexState) map[string]any {
+	name := state.ProviderName
+	if name == "" {
+		// Reproduce the exact managed block written before shared naming.
+		name = "CLIRelay Companion"
+	}
 	return map[string]any{
-		"name": "CLIRelay Companion", "base_url": state.Gateway, "wire_api": "responses",
+		"name": name, "base_url": state.Gateway, "wire_api": "responses",
 		"env_key": "CLIRELAY_API_KEY", "requires_openai_auth": false,
 	}
 }
@@ -208,14 +220,11 @@ func (changes *Changes) get(name string) (*Change, error) {
 // the replacement. This also migrates old /v1 blocks and desktop registrations.
 func Prepare(old, next *vault.CodexState) (Changes, error) {
 	var changes Changes
-	for _, s := range []*vault.CodexState{old, next} {
-		if s != nil {
-			if err := ValidateProfile(Profile(s)); err != nil {
-				return nil, err
-			}
-		}
-	}
 	if old != nil {
+		// Legacy CLI filenames could use names reserved for built-in providers.
+		if err := validateFilename(Profile(old)); err != nil {
+			return nil, err
+		}
 		if usesProfile(old) {
 			p, err := changes.get(profilePath(old))
 			if err != nil {
@@ -240,6 +249,11 @@ func Prepare(old, next *vault.CodexState) (Changes, error) {
 	if next == nil {
 		return changes, nil
 	}
+	next.Profile = Profile(next)
+	if err := ValidateProfile(next.Profile); err != nil {
+		return nil, err
+	}
+	next.ProviderID, next.ProviderName = next.Profile, next.Profile
 	next.Gateway = strings.TrimRight(next.Gateway, "/") + "/"
 	next.ActiveDefaults = next.Mode != "cli"
 	base, err := changes.get(filepath.Join(next.Home, "config.toml"))

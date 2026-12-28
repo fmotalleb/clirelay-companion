@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -260,4 +261,47 @@ func unusedPort(t *testing.T) int {
 	}
 	defer listener.Close()
 	return listener.Addr().(*net.TCPAddr).Port
+}
+
+func TestRepeatPassphraseSetup(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v0/portal/auth/login":
+			var body map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["username"] != "sample-user" || body["password"] != "synthetic-password" {
+				t.Error("setup did not use the supplied password and saved username")
+			}
+			writeSession(w, "access", "refresh", time.Now().Add(time.Hour))
+		case "/v0/portal/auth/me":
+			io.WriteString(w, `{"user":{"id":"user-a","username":"sample-user"}}`)
+		default:
+			t.Errorf("unexpected request to %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	var output bytes.Buffer
+	app := application{dir: filepath.Join(home, "agent"), out: &output, err: &output}
+	for _, args := range [][]string{
+		{"--portal", server.URL, "--username", "sample-user", "--threshold", "24", "--monitor=false"},
+		nil,
+	} {
+		app.reader = bufio.NewReader(bytes.NewBufferString("synthetic-password\nsynthetic-passphrase\n"))
+		if err := app.setup(t.Context(), append(args, "--non-interactive", "--vault-passphrase-stdin")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, data, err := vault.Open(app.dir, []byte("synthetic-passphrase"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if data.Config.Monitor || data.Config.Threshold != 24 || data.Setup == nil || *data.Setup != (vault.SetupPreferences{}) {
+		t.Fatal("saved preferences changed during unattended setup")
+	}
+	if bytes.Contains(output.Bytes(), []byte("synthetic-")) {
+		t.Fatal("setup printed a password or passphrase")
+	}
 }

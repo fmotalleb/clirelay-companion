@@ -35,11 +35,20 @@ type Config struct {
 	KeyID     string  `json:"key_id,omitempty"`
 }
 
+// SetupPreferences records choices that cannot be inferred from the active
+// configuration. Skipping an integration during setup leaves it installed.
+type SetupPreferences struct {
+	CLI     bool `json:"cli"`
+	Desktop bool `json:"desktop"`
+	Service bool `json:"service"`
+}
+
 type CodexState struct {
 	Home           string  `json:"home"`
 	Profile        string  `json:"profile,omitempty"`
 	ActiveDefaults bool    `json:"active_defaults,omitempty"`
 	ProviderID     string  `json:"provider_id"`
+	ProviderName   string  `json:"provider_name,omitempty"`
 	Model          string  `json:"model"`
 	Mode           string  `json:"mode"`
 	Gateway        string  `json:"gateway"`
@@ -49,12 +58,13 @@ type CodexState struct {
 }
 
 type Data struct {
-	Config  Config         `json:"config"`
-	Session portal.Session `json:"session"`
-	Token   string         `json:"local_token"`
-	Quota   quota.State    `json:"quota"`
-	Codex   *CodexState    `json:"codex,omitempty"`
-	Reauth  bool           `json:"reauth_required,omitempty"`
+	Setup   *SetupPreferences `json:"setup,omitempty"`
+	Config  Config            `json:"config"`
+	Session portal.Session    `json:"session"`
+	Token   string            `json:"local_token"`
+	Quota   quota.State       `json:"quota"`
+	Codex   *CodexState       `json:"codex,omitempty"`
+	Reauth  bool              `json:"reauth_required,omitempty"`
 }
 
 type Options struct {

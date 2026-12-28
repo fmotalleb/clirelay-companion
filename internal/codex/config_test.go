@@ -12,7 +12,7 @@ import (
 
 func TestSharedConfigRestoresAndPreservesOtherSettings(t *testing.T) {
 	dir := t.TempDir()
-	state := &vault.CodexState{Home: dir, ProviderID: ProviderID, Model: "relay-model", Mode: "both", Gateway: "https://relay.example/v1"}
+	state := &vault.CodexState{Home: dir, Model: "relay-model", Mode: "both", Gateway: "https://relay.example/v1"}
 	config := filepath.Join(dir, "config.toml")
 	const original = "# My defaults\nmodel = 'existing' # selected previously\n[model_providers]\n\n[model_providers.other]\nbase_url = 'https://other.example'\n"
 	if err := os.WriteFile(config, []byte(original), 0600); err != nil {
@@ -53,13 +53,13 @@ func TestSharedConfigRestoresAndPreservesOtherSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc["model"] != "existing" || doc["model_provider"] != nil || providerIn(doc, ProviderID) != nil {
+	if doc["model"] != "existing" || doc["model_provider"] != nil || providerIn(doc, "clirelay") != nil {
 		t.Fatalf("unexpected restored config: %#v", doc)
 	}
 }
 
 func TestCLIProfileIsIsolatedAndRestoreRefusesUserEdits(t *testing.T) {
-	state := &vault.CodexState{Home: t.TempDir(), ProviderID: ProviderID, Model: "relay-model", Mode: "cli", Gateway: "https://relay.example/v1"}
+	state := &vault.CodexState{Home: t.TempDir(), Model: "relay-model", Mode: "cli", Gateway: "https://relay.example/v1"}
 	config := filepath.Join(state.Home, "config.toml")
 	before := []byte("model = 'original'\n")
 	if err := os.WriteFile(config, before, 0600); err != nil {
@@ -102,7 +102,7 @@ func TestCLIProfileIsIsolatedAndRestoreRefusesUserEdits(t *testing.T) {
 
 func TestMigrateDesktopRegistrationAndChangeModes(t *testing.T) {
 	dir := t.TempDir()
-	old := &vault.CodexState{Home: dir, ProviderID: ProviderID, Gateway: "https://relay.example/v1", Model: "v1", Mode: "desktop"}
+	old := &vault.CodexState{Home: dir, ProviderID: "clirelay-companion", Gateway: "https://relay.example/v1", Model: "v1", Mode: "desktop"}
 	const defaults = "model = 'existing'\nmodel_provider = 'other'\n"
 	if err := os.WriteFile(path(old), append([]byte(defaults), block(old)...), 0600); err != nil {
 		t.Fatal(err)
@@ -111,7 +111,7 @@ func TestMigrateDesktopRegistrationAndChangeModes(t *testing.T) {
 		t.Fatal("inactive legacy desktop registration reported as active")
 	}
 	for _, mode := range []string{"desktop", "both", "cli", "both", "desktop"} {
-		next := &vault.CodexState{Home: dir, ProviderID: ProviderID, Gateway: "https://relay.example/v1", Model: "latest", Mode: mode, Profile: "my-profile"}
+		next := &vault.CodexState{Home: dir, Gateway: "https://relay.example/v1", Model: "latest", Mode: mode, Profile: "my-profile"}
 		changes, err := Prepare(old, next)
 		if err != nil {
 			t.Fatal(err)
@@ -134,8 +134,10 @@ func TestMigrateDesktopRegistrationAndChangeModes(t *testing.T) {
 			if doc["model"] != "existing" || doc["model_provider"] != "other" {
 				t.Fatal("CLI mode changed the defaults")
 			}
-		} else if doc["model"] != "latest" || doc["model_provider"] != ProviderID ||
-			providerIn(doc, ProviderID).(map[string]any)["base_url"] != "https://relay.example/v1/" {
+		} else if doc["model"] != "latest" || doc["model_provider"] != "my-profile" ||
+			providerIn(doc, "clirelay-companion") != nil ||
+			providerIn(doc, "my-profile").(map[string]any)["name"] != "my-profile" ||
+			providerIn(doc, "my-profile").(map[string]any)["base_url"] != "https://relay.example/v1/" {
 			t.Fatalf("desktop defaults or URL missing: %s", raw)
 		}
 		if _, err := os.Stat(profilePath(next)); (mode == "desktop") != os.IsNotExist(err) {
@@ -156,7 +158,7 @@ func TestProfileNames(t *testing.T) {
 	if Profile(nil) != "clirelay" {
 		t.Fatal("invalid profile default")
 	}
-	for _, name := range []string{"", "../other", "x.y", "a/b", "a\\b", "a b"} {
+	for _, name := range []string{"", "openai", "ollama", "../other", "x.y", "a/b", "a\\b", "a b"} {
 		if ValidateProfile(name) == nil {
 			t.Fatalf("invalid profile %q accepted", name)
 		}
@@ -164,13 +166,13 @@ func TestProfileNames(t *testing.T) {
 }
 
 func TestReconfigureLegacyProfileWithManualURLFix(t *testing.T) {
-	old := &vault.CodexState{Home: t.TempDir(), Mode: "cli", ProviderID: ProviderID, Gateway: "https://relay.example/v1", Model: "old"}
+	old := &vault.CodexState{Home: t.TempDir(), Mode: "cli", ProviderID: "clirelay-companion", Gateway: "https://relay.example/v1", Model: "old"}
 	fixed := *old
 	fixed.Gateway += "/"
 	if err := os.WriteFile(path(old), profile(&fixed), 0600); err != nil {
 		t.Fatal(err)
 	}
-	next := &vault.CodexState{Home: old.Home, Mode: "desktop", Profile: ProfileName, ProviderID: ProviderID, Gateway: fixed.Gateway, Model: "new"}
+	next := &vault.CodexState{Home: old.Home, Mode: "desktop", Profile: ProfileName, Gateway: fixed.Gateway, Model: "new"}
 	changes, err := Prepare(old, next)
 	if err != nil {
 		t.Fatal(err)
@@ -187,7 +189,7 @@ func TestReconfigureLegacyProfileWithManualURLFix(t *testing.T) {
 }
 
 func TestReconfigurePreservesDesktopSelectionForRestore(t *testing.T) {
-	first := &vault.CodexState{Home: t.TempDir(), ProviderID: ProviderID, Gateway: "https://relay.example/v1", Mode: "desktop", Model: "original"}
+	first := &vault.CodexState{Home: t.TempDir(), Gateway: "https://relay.example/v1", Mode: "desktop", Model: "original"}
 	if err := Apply(first, false); err != nil {
 		t.Fatal(err)
 	}
@@ -220,5 +222,63 @@ func TestReconfigurePreservesDesktopSelectionForRestore(t *testing.T) {
 	doc, err := document(raw)
 	if err != nil || doc["model"] != "chosen-in-desktop" || doc["model_provider"] != nil {
 		t.Fatal("restore lost a user selection")
+	}
+}
+
+func TestSharedNameMigratesExistingProfileAndProvider(t *testing.T) {
+	for _, name := range []string{"clirelay", "team", "clirelay-companion"} {
+		t.Run(name, func(t *testing.T) {
+			old := &vault.CodexState{
+				Home: t.TempDir(), Mode: "both", ActiveDefaults: true, Profile: name,
+				ProviderID: "clirelay-companion", Model: "model", Gateway: "https://relay.example/v1/",
+			}
+			legacy := "model = 'model'\nmodel_provider = 'clirelay-companion'\n"
+			if err := os.WriteFile(profilePath(old), []byte(legacy), 0600); err != nil {
+				t.Fatal(err)
+			}
+			base := append([]byte(legacy), block(old)...)
+			if !bytes.Contains(base, []byte("CLIRelay Companion")) {
+				t.Fatal("legacy display name missing")
+			}
+			if err := os.WriteFile(path(old), base, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := Status(old); err != nil {
+				t.Fatal(err)
+			}
+			next := *old
+			if name == "clirelay" {
+				next.Profile = ""
+			}
+			changes, err := Prepare(old, &next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := changes.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if err := Status(&next); err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range []string{"config.toml", name + ".config.toml"} {
+				raw, err := os.ReadFile(filepath.Join(old.Home, file))
+				if err != nil {
+					t.Fatal(err)
+				}
+				doc, err := document(raw)
+				if err != nil || doc["model_provider"] != name {
+					t.Fatalf("unexpected selector in %s: %s, %v", file, raw, err)
+				}
+				if file == "config.toml" {
+					provider, _ := providerIn(doc, name).(map[string]any)
+					if provider["name"] != name || bytes.Contains(raw, []byte("CLIRelay Companion")) {
+						t.Fatalf("unexpected provider: %s", raw)
+					}
+				}
+			}
+			if err := Apply(&next, true); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

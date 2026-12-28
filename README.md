@@ -6,11 +6,15 @@
 
 Run `cliagent.exe setup` on Windows or `./cliagent setup` on Linux from the downloaded binary. Enter the portal URL, username, and password. The agent accepts an HTTP or HTTPS deployment base or the portal page URL ending in `/manage/apikey-lookup`. It validates the account before saving. The portal password is discarded after sign-in.
 
+On first interactive setup, Enter selects **Yes** for Codex CLI, Codex desktop, startup at login and quota monitoring. The separate prompt to store or replace the machine-wide API key also defaults to **Yes** during setup. Review that prompt carefully because other local users may read the key. Passphrase-protected vaults skip automatic startup.
+
+Run `cliagent setup` again to edit your settings. The encrypted vault supplies the previous portal, username, port, monitoring settings, startup choice and Codex choices, including No answers. Press Enter to keep a suggested value. Supply your portal password each time. Explicit flags override saved defaults. To remove a previously installed integration, use `cliagent codex restore` or `cliagent service uninstall`.
+
 The agent preserves the URL scheme for portal requests and the Codex gateway. For example, `http://localhost:8317` produces `http://localhost:8317/v1/`. HTTP sends passwords, session tokens, and API keys without transport encryption. Use HTTPS over untrusted networks.
 
 On Windows, setup adds the installed binary's directory to the current user's `PATH`. On Linux, setup installs `~/.local/bin/cliagent`. If your login doesn't include that directory on `PATH`, add it to your login configuration or explicitly run `sudo ./cliagent install-command --system` to install it in `/usr/local/bin`.
 
-For automation, use `cliagent setup --non-interactive --portal https://relay.example --username alice` and supply the portal password on the first line of stdin. Use `--service` for automatic startup, `--monitor=false` to turn off polling, and `--threshold` and `--port` to change the defaults. Run `cliagent setup --help` for all options.
+For automation, use `cliagent setup --non-interactive --portal https://relay.example --username alice` and supply the portal password on the first line of stdin. On a fresh unattended install, opt in with `--codex-cli`, `--codex-desktop` and `--service`. Later unattended runs reuse saved choices for omitted flags. Use `--monitor=false` to turn off polling, and `--threshold` and `--port` to change the defaults. Run `cliagent setup --help` for all options.
 
 ## Run and inspect
 
@@ -31,7 +35,9 @@ Run `cliagent codex configure --mode desktop` to set the active model and provid
 | `--mode desktop` | Sets the top-level `model` and `model_provider` in `config.toml`. |
 | `--mode both` | Sets the shared defaults and writes a named CLI profile. |
 
-Pass `--profile team` to setup or configure to use `codex --profile team`. The first profile defaults to `clirelay`. Subsequent runs remember the profile, mode and selected key when still available. Use `--key-id` to switch keys. The default model comes from the most recent `created` timestamp in the gateway model list. For equal or missing timestamps, cliagent compares numeric versions in model IDs. Press Enter to accept the suggested model, or use `--model` to choose one explicitly.
+The CLI profile and desktop provider share one name, initially `clirelay`. Pass `--profile team` to setup or configure to use `team` for the desktop provider and `codex --profile team` for the CLI. Re-run setup or configure to migrate an older `clirelay-companion` provider.
+
+Setup reuses the selected profile, key and model when still available. Use `--key-id` or `--model` to change them. First setup, standalone `codex configure` and setup after a model disappears suggest the newest model by its `created` timestamp. For equal or missing timestamps, cliagent compares numeric versions in model IDs.
 
 Re-run configure to change modes, refresh a rotated key, or migrate an earlier provider URL to `/v1/`. The agent checks the new settings before replacing its previous configuration. Use `cliagent codex status` to check the active settings and `cliagent codex restore` to remove the managed profile and provider and recover prior defaults.
 

@@ -19,10 +19,11 @@ import (
 type codexOptions struct {
 	mode, profile, keyID, model string
 	allowMachineEnv, replaceEnv bool
+	fromSetup                   bool
 }
 
 func (o *codexOptions) flags(f *flag.FlagSet) {
-	f.StringVar(&o.profile, "profile", "", "Codex CLI profile name (default clirelay)")
+	f.StringVar(&o.profile, "profile", "", "shared Codex CLI profile and desktop provider name (default clirelay)")
 	f.StringVar(&o.model, "model", "", "gateway model ID (default newest available)")
 	f.StringVar(&o.keyID, "key-id", "", "select an active CLIRelay key by ID")
 	f.BoolVar(&o.allowMachineEnv, "allow-machine-env", false, "acknowledge the machine-wide plaintext environment key")
@@ -67,8 +68,9 @@ func (a application) codex(ctx context.Context, command string, args []string) e
 			return err
 		}
 		fmt.Fprintf(a.out, "Codex %s configured for %s.\n", data.Codex.Mode, data.Codex.Model)
-		if data.Codex.Mode != "desktop" {
-			fmt.Fprintln(a.out, "CLI profile:", codex.Profile(data.Codex))
+		fmt.Fprintln(a.out, "Codex profile:", codex.Profile(data.Codex))
+		if data.Codex.ProviderID != codex.Profile(data.Codex) {
+			fmt.Fprintln(a.out, "Legacy provider:", data.Codex.ProviderID)
 		}
 		if os.Getenv("CLIRELAY_API_KEY") != data.Codex.Key {
 			fmt.Fprintln(a.out, "This process has no matching environment variable. Sign out and back in.")
@@ -83,13 +85,15 @@ func (a application) codex(ctx context.Context, command string, args []string) e
 			return errors.New("run cliagent setup first")
 		}
 		fmt.Fprintln(a.err, "Sign in to CLIRelay first. Starting setup.")
-		return a.setup(ctx, []string{
-			"--codex-cli=" + fmt.Sprint(opts.mode != "desktop"),
-			"--codex-desktop=" + fmt.Sprint(opts.mode == "desktop" || opts.mode == "both"),
+		setupArgs := []string{
 			"--profile", opts.profile, "--model", opts.model, "--key-id", opts.keyID,
 			"--allow-machine-env=" + fmt.Sprint(opts.allowMachineEnv),
 			"--replace-env=" + fmt.Sprint(opts.replaceEnv),
-		})
+		}
+		if opts.mode != "" {
+			setupArgs = append(setupArgs, "--codex-cli="+fmt.Sprint(opts.mode != "desktop"), "--codex-desktop="+fmt.Sprint(opts.mode != "cli"))
+		}
+		return a.setup(ctx, setupArgs)
 	}
 	pass, err := a.editPassphrase(false)
 	if err != nil {
@@ -141,6 +145,9 @@ func (a application) restoreCodex(ctx context.Context, store *vault.Store, data 
 		return errors.Join(err, changes.Rollback())
 	}
 	data.Codex, data.Config.KeyID = nil, ""
+	if data.Setup != nil {
+		data.Setup.CLI, data.Setup.Desktop = false, false
+	}
 	if err := store.Save(data); err != nil {
 		return err
 	}
@@ -160,8 +167,8 @@ func (a application) configureCodex(ctx context.Context, store *vault.Store, dat
 	}
 	if o.profile == "" {
 		o.profile = codex.Profile(data.Codex)
-		if interactive && o.mode != "desktop" {
-			name, err := a.line("Codex CLI profile [" + o.profile + "]: ")
+		if interactive {
+			name, err := a.line("Codex profile [" + o.profile + "]: ")
 			if err != nil {
 				return err
 			}
@@ -209,6 +216,9 @@ func (a application) configureCodex(ctx context.Context, store *vault.Store, dat
 	}
 	if o.model == "" {
 		o.model = models[0]
+		if o.fromSetup && data.Codex != nil && slices.Contains(models, data.Codex.Model) {
+			o.model = data.Codex.Model
+		}
 		if interactive && len(models) > 1 {
 			fmt.Fprintln(a.out, "Available model IDs:")
 			for _, id := range models {
@@ -230,7 +240,7 @@ func (a application) configureCodex(ctx context.Context, store *vault.Store, dat
 	if err != nil {
 		return err
 	}
-	state := &vault.CodexState{Home: home, ProviderID: codex.ProviderID, Profile: o.profile, Model: o.model, Mode: o.mode, Gateway: client.GatewayURL(), Key: secret}
+	state := &vault.CodexState{Home: home, Profile: o.profile, Model: o.model, Mode: o.mode, Gateway: client.GatewayURL(), Key: secret}
 	changes, err := codex.Prepare(data.Codex, state)
 	if err != nil {
 		return err
@@ -240,7 +250,7 @@ func (a application) configureCodex(ctx context.Context, store *vault.Store, dat
 		return err
 	}
 	if o.mode != "cli" {
-		fmt.Fprintf(a.err, "Setting the shared Codex desktop and CLI defaults to CLIRelay Companion and %s.\n", o.model)
+		fmt.Fprintf(a.err, "Setting the shared Codex desktop and CLI defaults to %s and %s.\n", o.profile, o.model)
 	}
 	if data.Codex != nil {
 		fmt.Fprintln(a.err, "Updating the previous cliagent Codex settings.")
@@ -251,6 +261,11 @@ func (a application) configureCodex(ctx context.Context, store *vault.Store, dat
 	// Record ownership before elevation. If the terminal is interrupted at
 	// the prompt, another configure or restore can recognize the new files.
 	previous := *data
+	if data.Setup != nil {
+		prefs := *data.Setup
+		prefs.CLI, prefs.Desktop = o.mode != "desktop", o.mode != "cli"
+		data.Setup = &prefs
+	}
 	data.Config.KeyID = key.ID
 	data.Codex = state
 	data.Reauth = false
@@ -299,7 +314,7 @@ func (a application) environmentAction(ctx context.Context, old *vault.CodexStat
 	if exists {
 		prompt = "CLIRELAY_API_KEY already exists. Replace the previous machine-wide value with the selected key?"
 	}
-	ok, err := a.confirm(prompt+" Other local users may read it. On Windows setx also receives it as an argument.", false)
+	ok, err := a.confirm(prompt+" Other local users may read it. On Windows setx also receives it as an argument.", o.fromSetup)
 	if err != nil {
 		return "", err
 	}

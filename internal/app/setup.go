@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,23 +19,128 @@ import (
 )
 
 type setupOptions struct {
-	conf                                                               vault.Config
-	cli, desktop, service, noninteractive, passphrase, passphraseStdin bool
-	keyFile                                                            string
+	conf                                        vault.Config
+	noninteractive, passphrase, passphraseStdin bool
+	vault.SetupPreferences
+	keyFile string
 	codexOptions
+}
+
+func (o *setupOptions) defaults(saved *vault.Data, given map[string]bool) {
+	// Fresh unattended installs require explicit Codex and startup flags.
+	yes := !o.noninteractive
+	prefs := vault.SetupPreferences{CLI: yes, Desktop: yes, Service: yes}
+	if saved != nil {
+		if !given["portal"] {
+			o.conf.Portal = saved.Config.Portal
+		}
+		if !given["username"] {
+			o.conf.Username = saved.Config.Username
+		}
+		if !given["port"] {
+			o.conf.Port = saved.Config.Port
+		}
+		if !given["monitor"] {
+			o.conf.Monitor = saved.Config.Monitor
+		}
+		if !given["threshold"] {
+			o.conf.Threshold = saved.Config.Threshold
+		}
+		if saved.Setup != nil {
+			prefs = *saved.Setup
+		} else if saved.Codex != nil {
+			// Vaults written before setup answers were saved still have a mode.
+			prefs.CLI = saved.Codex.Mode != "desktop"
+			prefs.Desktop = saved.Codex.Mode != "cli"
+		}
+	}
+	if !given["codex-cli"] {
+		o.CLI = prefs.CLI
+	}
+	if !given["codex-desktop"] {
+		o.Desktop = prefs.Desktop
+	}
+	if !given["service"] {
+		o.Service = prefs.Service
+	}
+}
+
+func (a application) promptAccount(o *setupOptions, given map[string]bool) error {
+	for _, field := range []struct {
+		flag, label string
+		value       *string
+	}{
+		{"portal", "CLIRelay portal URL", &o.conf.Portal},
+		{"username", "Username", &o.conf.Username},
+	} {
+		if given[field.flag] {
+			continue
+		}
+		prompt := field.label
+		if *field.value != "" {
+			prompt += " [" + *field.value + "]"
+		}
+		value, err := a.line(prompt + ": ")
+		if err != nil {
+			return err
+		}
+		if value != "" {
+			*field.value = value
+		}
+	}
+	return nil
+}
+
+func (a application) promptChoices(o *setupOptions, given map[string]bool, manualUnlock bool) error {
+	for _, choice := range []struct {
+		flag, prompt string
+		value        *bool
+	}{
+		{"codex-cli", "Configure Codex CLI?", &o.CLI},
+		{"codex-desktop", "Configure Codex desktop?", &o.Desktop},
+		{"service", "Install and enable startup at login?", &o.Service},
+		{"monitor", "Enable quota monitoring?", &o.conf.Monitor},
+	} {
+		if given[choice.flag] {
+			continue
+		}
+		if choice.flag == "service" && manualUnlock {
+			fmt.Fprintln(a.err, "Skipping automatic startup because the vault requires a passphrase.")
+			continue
+		}
+		answer, err := a.confirm(choice.prompt, *choice.value)
+		if err != nil {
+			return err
+		}
+		*choice.value = answer
+	}
+	if !given["threshold"] {
+		raw, err := a.line(fmt.Sprintf("Notification threshold in percent [%g]: ", o.conf.Threshold))
+		if err != nil {
+			return err
+		}
+		if raw != "" {
+			o.conf.Threshold, err = strconv.ParseFloat(raw, 64)
+			if err != nil {
+				return errors.New("invalid notification threshold")
+			}
+		}
+	}
+	return nil
 }
 
 func (a application) setup(ctx context.Context, args []string) error {
 	f := a.flags("setup")
 	o := setupOptions{}
+	o.fromSetup = true
 	f.StringVar(&o.conf.Portal, "portal", "", "HTTP or HTTPS CLIRelay portal URL")
 	f.StringVar(&o.conf.Username, "username", "", "CLIRelay username")
 	f.IntVar(&o.conf.Port, "port", vault.DefaultPort, "loopback REST port")
 	f.BoolVar(&o.conf.Monitor, "monitor", true, "enable quota monitoring")
 	f.Float64Var(&o.conf.Threshold, "threshold", vault.DefaultThreshold, "quota notification threshold in percent")
-	f.BoolVar(&o.cli, "codex-cli", false, "configure Codex CLI")
-	f.BoolVar(&o.desktop, "codex-desktop", false, "configure Codex desktop")
-	f.BoolVar(&o.service, "service", false, "install, enable, and start the user service")
+	f.BoolVar(&o.CLI, "codex-cli", false, "configure Codex CLI (initial interactive default yes)")
+	f.BoolVar(&o.Desktop, "codex-desktop", false, "configure Codex desktop (initial interactive default yes)")
+	f.BoolVar(&o.Service, "service", false, "install and start the user service (initial interactive default yes)")
 	f.BoolVar(&o.noninteractive, "non-interactive", false, "read the portal password from the first stdin line")
 	f.BoolVar(&o.passphrase, "vault-passphrase", false, "use a passphrase-protected vault")
 	f.BoolVar(&o.passphraseStdin, "vault-passphrase-stdin", false, "read the vault passphrase from the second stdin line")
@@ -47,65 +153,6 @@ func (a application) setup(ctx context.Context, args []string) error {
 		return errors.New("use --non-interactive when supplying setup input through stdin")
 	}
 
-	if !o.noninteractive {
-		var err error
-		if o.conf.Portal == "" {
-			o.conf.Portal, err = a.line("CLIRelay portal URL: ")
-			if err != nil {
-				return err
-			}
-		}
-		if o.conf.Username == "" {
-			o.conf.Username, err = a.line("Username: ")
-			if err != nil {
-				return err
-			}
-		}
-	}
-	o.conf.Username = strings.TrimSpace(o.conf.Username)
-	var err error
-	o.conf.Portal, err = portal.BaseURL(o.conf.Portal)
-	if err != nil {
-		return err
-	}
-	if err := o.conf.Validate(); err != nil {
-		return err
-	}
-	if strings.HasPrefix(o.conf.Portal, "http://") {
-		fmt.Fprintln(a.err, "Warning: HTTP sends your password, session tokens, and API keys without transport encryption.")
-	}
-	password, err := a.secret("Password: ", !o.noninteractive)
-	if err != nil {
-		return err
-	}
-	defer clear(password)
-	if !o.noninteractive {
-		if o.cli, err = a.confirm("Configure Codex CLI?", o.cli); err != nil {
-			return err
-		}
-		if o.desktop, err = a.confirm("Configure Codex desktop?", o.desktop); err != nil {
-			return err
-		}
-		if o.service, err = a.confirm("Install and enable startup at login?", o.service); err != nil {
-			return err
-		}
-		if o.conf.Monitor, err = a.confirm("Enable quota monitoring?", o.conf.Monitor); err != nil {
-			return err
-		}
-		raw, err := a.line(fmt.Sprintf("Notification threshold in percent [%g]: ", o.conf.Threshold))
-		if err != nil {
-			return err
-		}
-		if raw != "" {
-			o.conf.Threshold, err = strconv.ParseFloat(raw, 64)
-			if err != nil {
-				return errors.New("invalid notification threshold")
-			}
-		}
-	}
-	if err := o.conf.Validate(); err != nil {
-		return err
-	}
 	if o.passphraseStdin && !o.noninteractive {
 		return errors.New("--vault-passphrase-stdin requires --non-interactive")
 	}
@@ -121,13 +168,18 @@ func (a application) setup(ctx context.Context, args []string) error {
 	if existing && o.passphrase && mode != "passphrase" {
 		return errors.New("use config rotate-vault to change protection for an existing vault")
 	}
-	if o.service && (mode == "passphrase" || o.passphrase || o.passphraseStdin) {
-		return errors.New("automatic startup requires platform vault protection or an external Linux key file")
-	}
-
 	if existing && mode == "passphrase" && o.noninteractive && !o.passphraseStdin {
 		return errors.New("provide --vault-passphrase-stdin to unlock the existing vault")
 	}
+	// Keep stdin order stable even when the saved defaults need unlocking.
+	var password []byte
+	if mode == "passphrase" && o.passphraseStdin {
+		password, err = a.secret("Password: ", false)
+		if err != nil {
+			return err
+		}
+	}
+	defer func() { clear(password) }()
 	pass, err := a.editPassphrase(o.passphraseStdin)
 	if err != nil {
 		return err
@@ -135,6 +187,53 @@ func (a application) setup(ctx context.Context, args []string) error {
 	defer clear(pass)
 	var store *vault.Store
 	var data *vault.Data
+	if existing {
+		store, data, err = vault.Open(a.dir, pass)
+		if err != nil {
+			return err
+		}
+		defer store.Close()
+	}
+	given := make(map[string]bool)
+	f.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	o.defaults(data, given)
+	manualUnlock := mode == "passphrase" || o.passphrase || o.passphraseStdin
+	if manualUnlock && !given["service"] {
+		o.Service = false
+	}
+	if o.Service && manualUnlock {
+		return errors.New("automatic startup requires platform vault protection or an external Linux key file")
+	}
+	if !o.noninteractive {
+		if err := a.promptAccount(&o, given); err != nil {
+			return err
+		}
+	}
+	o.conf.Username = strings.TrimSpace(o.conf.Username)
+	o.conf.Portal, err = portal.BaseURL(o.conf.Portal)
+	if err != nil {
+		return err
+	}
+	if err := o.conf.Validate(); err != nil {
+		return err
+	}
+	if strings.HasPrefix(o.conf.Portal, "http://") {
+		fmt.Fprintln(a.err, "Warning: HTTP sends your password, session tokens, and API keys without transport encryption.")
+	}
+	if password == nil {
+		password, err = a.secret("Password: ", !o.noninteractive)
+		if err != nil {
+			return err
+		}
+	}
+	if !o.noninteractive {
+		if err := a.promptChoices(&o, given, manualUnlock); err != nil {
+			return err
+		}
+		if err := o.conf.Validate(); err != nil {
+			return err
+		}
+	}
 	client, err := portal.New(o.conf.Portal)
 	if err != nil {
 		return err
@@ -167,11 +266,11 @@ func (a application) setup(ctx context.Context, args []string) error {
 		return errors.New("another setup changed the vault during authentication, retry setup")
 	}
 	if existing {
-		store, data, err = vault.Open(a.dir, pass)
+		// The daemon may have refreshed the session or quota during the prompts.
+		data, err = store.Reload()
 		if err != nil {
 			return err
 		}
-		defer store.Close()
 		if err := checkPort(data.Config.Port, o.conf.Port); err != nil {
 			return err
 		}
@@ -209,6 +308,7 @@ func (a application) setup(ctx context.Context, args []string) error {
 		}
 		data.Quota = quota.State{}
 	}
+	data.Setup = &o.SetupPreferences
 	data.Config, data.Session, data.Reauth = o.conf, session, false
 	if err := store.Save(data); err != nil {
 		return err
@@ -217,19 +317,19 @@ func (a application) setup(ctx context.Context, args []string) error {
 
 	bin, registrationErr := a.register()
 	var codexErr, serviceErr error
-	if o.cli || o.desktop {
+	if o.CLI || o.Desktop {
 		mode := "cli"
-		if o.desktop {
+		if o.Desktop {
 			mode = "desktop"
 		}
-		if o.cli && o.desktop {
+		if o.CLI && o.Desktop {
 			mode = "both"
 		}
 		o.mode = mode
 		codexErr = a.configureCodex(ctx, store, data, o.codexOptions, !o.noninteractive)
 	}
 	unlock()
-	if o.service {
+	if o.Service {
 		if registrationErr != nil {
 			serviceErr = errors.New("install the CLI command before enabling service startup")
 		} else {
