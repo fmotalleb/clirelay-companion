@@ -2,6 +2,7 @@ package platform
 
 import (
 	"crypto/sha256"
+	"debug/buildinfo"
 	"errors"
 	"io"
 	"os"
@@ -9,6 +10,9 @@ import (
 
 	"github.com/fmotalleb/clirelay-companion/internal/files"
 )
+
+var ErrEnvironmentExists = errors.New("machine-wide CLIRELAY_API_KEY already exists")
+var ErrEnvironmentMissing = errors.New("machine-wide CLIRELAY_API_KEY is absent")
 
 const environmentName = "CLIRELAY_API_KEY"
 
@@ -45,7 +49,13 @@ func installBinary(dest string) (string, error) {
 				return dest, nil
 			}
 		}
-		return "", errors.New("command destination already exists; replace it explicitly with the new cliagent binary")
+		if !existing.Mode().IsRegular() {
+			return "", errors.New("the command destination is not a regular file")
+		}
+		info, err := buildinfo.ReadFile(dest)
+		if err != nil || info.Path != "github.com/fmotalleb/clirelay-companion/cmd/cliagent" {
+			return "", errors.New("the command destination is occupied by another program")
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}

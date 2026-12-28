@@ -47,8 +47,9 @@ type View struct {
 }
 
 type API struct {
-	lock sync.RWMutex
-	view View
+	Pause chan struct{}
+	lock  sync.RWMutex
+	view  View
 }
 
 func (a *API) Publish(view View) {
@@ -97,6 +98,16 @@ func (a *API) handler(addr, token string, stop func()) http.Handler {
 	mux.HandleFunc("GET /api/v1/health", func(w http.ResponseWriter, _ *http.Request) {
 		reply(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+	if a.Pause != nil {
+		mux.HandleFunc("POST /api/v1/control/pause", func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case a.Pause <- struct{}{}:
+				reply(w, http.StatusAccepted, map[string]string{"status": "pausing"})
+			default:
+				reply(w, http.StatusConflict, map[string]string{"error": "already_pausing"})
+			}
+		})
+	}
 	mux.HandleFunc("POST /api/v1/control/stop", func(w http.ResponseWriter, _ *http.Request) {
 		reply(w, http.StatusAccepted, map[string]string{"status": "stopping"})
 		stop()
@@ -159,6 +170,9 @@ func (c Client) call(ctx context.Context, method, endpoint string, out any) erro
 		return ErrUnreachable
 	}
 	defer res.Body.Close()
+	if res.StatusCode == 404 && endpoint == "control/pause" {
+		return ErrLegacyDaemon
+	}
 	if res.StatusCode == 503 && endpoint == "quota" {
 		return ErrQuotaUnavailable
 	}
@@ -191,3 +205,7 @@ func (c Client) Events(ctx context.Context) ([]quota.Event, error) {
 	return response, err
 }
 func (c Client) Stop(ctx context.Context) error { return c.call(ctx, "POST", "control/stop", nil) }
+
+var ErrLegacyDaemon = errors.New("running daemon predates live configuration")
+
+func (c Client) Pause(ctx context.Context) error { return c.call(ctx, "POST", "control/pause", nil) }

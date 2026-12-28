@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -32,10 +33,30 @@ func Home() (string, error) {
 	return filepath.Join(home, ".codex"), nil
 }
 
+var validName = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+
+func ValidateProfile(name string) error {
+	if !validName.MatchString(name) || !filepath.IsLocal(name+".config.toml") || len(name) > 240 {
+		return errors.New("use letters, digits, underscores or hyphens for the Codex profile name")
+	}
+	return nil
+}
+
+func Profile(state *vault.CodexState) string {
+	if state != nil && state.Profile != "" {
+		return state.Profile
+	}
+	return ProfileName
+}
+
+func profilePath(state *vault.CodexState) string {
+	return filepath.Join(state.Home, Profile(state)+".config.toml")
+}
+
 func path(state *vault.CodexState) string {
 	name := "config.toml"
 	if state.Mode == "cli" {
-		name = ProfileName + ".config.toml"
+		return profilePath(state)
 	}
 	return filepath.Join(state.Home, name)
 }
@@ -77,6 +98,9 @@ func block(state *vault.CodexState) []byte {
 
 func profile(state *vault.CodexState) []byte {
 	raw, _ := toml.Marshal(map[string]string{"model_provider": state.ProviderID, "model": state.Model})
+	if state.Mode == "both" {
+		return raw
+	}
 	return append(raw, block(state)...)
 }
 
@@ -97,46 +121,31 @@ func stringSetting(doc map[string]any, key string) (*string, error) {
 }
 
 func Plan(state *vault.CodexState) error {
-	raw, _, err := file(path(state))
-	if err != nil {
-		return err
-	}
-	if state.Mode == "cli" {
-		if raw != nil {
-			return errors.New("the clirelay Codex profile already exists")
-		}
-		base, _, err := file(filepath.Join(state.Home, "config.toml"))
-		if err != nil {
-			return err
-		}
-		doc, err := document(base)
-		if err != nil {
-			return err
-		}
-		if providerIn(doc, state.ProviderID) != nil {
-			return errors.New("the Codex provider ID already exists in user configuration")
-		}
-		return nil
-	}
-	doc, err := document(raw)
-	if err != nil {
-		return err
-	}
-	if providerIn(doc, state.ProviderID) != nil || bytes.Contains(raw, []byte(begin)) {
-		return errors.New("the Codex provider ID or marker already exists")
-	}
-	if state.Mode == "both" {
-		state.BeforeModel, err = stringSetting(doc, "model")
-		if err != nil {
-			return err
-		}
-		state.BeforeProvider, err = stringSetting(doc, "model_provider")
-		if err != nil {
-			return err
-		}
-	}
-	_, err = transformed(raw, state, false)
+	_, err := Prepare(nil, state)
 	return err
+}
+
+func usesProfile(state *vault.CodexState) bool {
+	// Older releases only created a profile file in CLI-only mode.
+	return state.Mode == "cli" || state.Mode == "both" && state.Profile != ""
+}
+
+func active(state *vault.CodexState) bool {
+	// Older desktop registrations deliberately left the root settings alone.
+	return state.Mode == "both" || state.ActiveDefaults
+}
+
+// Users of earlier versions may already have fixed the trailing slash.
+// Accept only the known provider content with either spelling of that URL.
+func installedState(raw []byte, state *vault.CodexState) *vault.CodexState {
+	if strings.HasSuffix(state.Gateway, "/v1") {
+		fixed := *state
+		fixed.Gateway += "/"
+		if bytes.Contains(raw, block(&fixed)) {
+			return &fixed
+		}
+	}
+	return state
 }
 
 func Status(state *vault.CodexState) error {
@@ -144,11 +153,18 @@ func Status(state *vault.CodexState) error {
 	if err != nil {
 		return err
 	}
-	if state.Mode == "cli" {
-		if !bytes.Equal(raw, profile(state)) {
+	state = installedState(raw, state)
+	if usesProfile(state) {
+		p, _, err := file(profilePath(state))
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(p, profile(state)) {
 			return errors.New("the managed Codex profile is missing or changed")
 		}
-		return nil
+		if state.Mode == "cli" {
+			return nil
+		}
 	}
 	doc, err := document(raw)
 	if err != nil {
@@ -157,64 +173,163 @@ func Status(state *vault.CodexState) error {
 	if !reflect.DeepEqual(providerIn(doc, state.ProviderID), provider(state)) || bytes.Count(raw, block(state)) != 1 {
 		return errors.New("the managed Codex provider is missing or changed")
 	}
-	if state.Mode == "both" && (doc["model"] != state.Model || doc["model_provider"] != state.ProviderID) {
+	if (state.Mode == "desktop" || state.Mode == "both") && (doc["model"] != state.Model || doc["model_provider"] != state.ProviderID) {
 		return errors.New("the active Codex defaults have changed")
 	}
 	return nil
 }
 
-func Preview(state *vault.CodexState, restore bool) error {
-	raw, _, err := file(path(state))
+// Change retains the original bytes until all destinations and the vault
+// have been updated. Nothing is written during Prepare.
+type Change struct {
+	name          string
+	mode          os.FileMode
+	before, after []byte
+}
+
+type Changes []*Change
+
+func (changes *Changes) get(name string) (*Change, error) {
+	for _, change := range *changes {
+		if change.name == name {
+			return change, nil
+		}
+	}
+	raw, mode, err := file(name)
+	if err != nil {
+		return nil, err
+	}
+	change := &Change{name: name, mode: mode, before: raw, after: raw}
+	*changes = append(*changes, change)
+	return change, nil
+}
+
+// Prepare removes the previous managed settings in memory before planning
+// the replacement. This also migrates old /v1 blocks and desktop registrations.
+func Prepare(old, next *vault.CodexState) (Changes, error) {
+	var changes Changes
+	for _, s := range []*vault.CodexState{old, next} {
+		if s != nil {
+			if err := ValidateProfile(Profile(s)); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if old != nil {
+		if usesProfile(old) {
+			p, err := changes.get(profilePath(old))
+			if err != nil {
+				return nil, err
+			}
+			if p.after != nil && !bytes.Equal(p.after, profile(installedState(p.after, old))) {
+				return nil, errors.New("the Codex profile has changed outside cliagent")
+			}
+			p.after = nil
+		}
+		if old.Mode != "cli" {
+			base, err := changes.get(path(old))
+			if err != nil {
+				return nil, err
+			}
+			base.after, err = transformed(base.after, installedState(base.after, old), true)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if next == nil {
+		return changes, nil
+	}
+	next.Gateway = strings.TrimRight(next.Gateway, "/") + "/"
+	next.ActiveDefaults = next.Mode != "cli"
+	base, err := changes.get(filepath.Join(next.Home, "config.toml"))
+	if err != nil {
+		return nil, err
+	}
+	doc, err := document(base.after)
+	if err != nil {
+		return nil, err
+	}
+	if providerIn(doc, next.ProviderID) != nil || bytes.Contains(base.after, []byte(begin)) {
+		return nil, errors.New("the Codex provider ID or marker already exists in user configuration")
+	}
+	if next.ActiveDefaults {
+		next.BeforeModel, err = stringSetting(doc, "model")
+		if err != nil {
+			return nil, err
+		}
+		next.BeforeProvider, err = stringSetting(doc, "model_provider")
+		if err != nil {
+			return nil, err
+		}
+		base.after, err = transformed(base.after, next, false)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if usesProfile(next) {
+		p, err := changes.get(profilePath(next))
+		if err != nil {
+			return nil, err
+		}
+		if p.after != nil {
+			return nil, fmt.Errorf("profile %q already exists, choose another --profile", Profile(next))
+		}
+		p.after = profile(next)
+	}
+	return changes, nil
+}
+
+func (c *Change) write(from, to []byte) error {
+	if bytes.Equal(from, to) && (from == nil) == (to == nil) {
+		return nil
+	}
+	current, _, err := file(c.name)
 	if err != nil {
 		return err
 	}
-	if state.Mode == "cli" {
-		if raw != nil && !bytes.Equal(raw, profile(state)) {
-			return errors.New("the Codex profile has changed outside cliagent")
-		}
-		return nil
+	if !bytes.Equal(current, from) || (current == nil) != (from == nil) {
+		return errors.New("Codex configuration changed while updating it")
 	}
-	_, err = transformed(raw, state, restore)
-	return err
+	if to == nil {
+		return os.Remove(c.name)
+	}
+	if err := os.MkdirAll(filepath.Dir(c.name), 0700); err != nil {
+		return err
+	}
+	return files.Write(c.name, to, c.mode)
+}
+
+func (changes Changes) Commit() error {
+	for i, c := range changes {
+		if err := c.write(c.before, c.after); err != nil {
+			return errors.Join(err, changes[:i].Rollback())
+		}
+	}
+	return nil
+}
+
+func (changes Changes) Rollback() error {
+	var result error
+	for i := len(changes) - 1; i >= 0; i-- {
+		c := changes[i]
+		result = errors.Join(result, c.write(c.after, c.before))
+	}
+	return result
 }
 
 func Apply(state *vault.CodexState, restore bool) error {
-	name := path(state)
-	old, mode, err := file(name)
-	if err != nil {
-		return err
-	}
-	var next []byte
-	if state.Mode == "cli" {
-		if old != nil && !bytes.Equal(old, profile(state)) {
-			return errors.New("the Codex profile has changed outside cliagent")
-		}
-		if !restore {
-			next = profile(state)
-		}
+	var changes Changes
+	var err error
+	if restore {
+		changes, err = Prepare(state, nil)
 	} else {
-		next, err = transformed(old, state, restore)
-		if err != nil {
-			return err
-		}
+		changes, err = Prepare(nil, state)
 	}
-	if bytes.Equal(old, next) {
-		return nil
-	}
-	current, _, err := file(name)
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(old, current) {
-		return errors.New("Codex configuration changed while updating it")
-	}
-	if state.Mode == "cli" && restore {
-		return os.Remove(name)
-	}
-	if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
-		return err
-	}
-	return files.Write(name, next, mode)
+	return changes.Commit()
 }
 
 func transformed(raw []byte, state *vault.CodexState, restore bool) ([]byte, error) {
@@ -231,7 +346,7 @@ func transformed(raw []byte, state *vault.CodexState, restore bool) ([]byte, err
 	if restore && existing != nil {
 		next = bytes.Replace(next, managed, nil, 1)
 	}
-	if state.Mode == "both" {
+	if active(state) {
 		model, err := stringSetting(doc, "model")
 		if err != nil {
 			return nil, err
@@ -240,12 +355,16 @@ func transformed(raw []byte, state *vault.CodexState, restore bool) ([]byte, err
 		if err != nil {
 			return nil, err
 		}
-		if !matchesEither(model, state.BeforeModel, &state.Model) || !matchesEither(selected, state.BeforeProvider, &state.ProviderID) {
-			return nil, errors.New("Codex model or provider changed outside cliagent")
-		}
 		changes := map[string]*string{"model": &state.Model, "model_provider": &state.ProviderID}
 		if restore {
-			changes = map[string]*string{"model": state.BeforeModel, "model_provider": state.BeforeProvider}
+			// Preserve any defaults the user or the desktop app has since changed.
+			changes = make(map[string]*string)
+			if model != nil && *model == state.Model {
+				changes["model"] = state.BeforeModel
+			}
+			if selected != nil && *selected == state.ProviderID {
+				changes["model_provider"] = state.BeforeProvider
+			}
 		}
 		next, err = updateRoot(next, changes)
 		if err != nil {
@@ -265,10 +384,6 @@ func transformed(raw []byte, state *vault.CodexState, restore bool) ([]byte, err
 		return nil, err
 	}
 	return next, nil
-}
-
-func matchesEither(got, before, managed *string) bool {
-	return reflect.DeepEqual(got, before) || reflect.DeepEqual(got, managed)
 }
 
 type edit struct {
@@ -341,14 +456,12 @@ func updateRoot(raw []byte, wanted map[string]*string) ([]byte, error) {
 func ValidMode(mode string) bool { return mode == "cli" || mode == "desktop" || mode == "both" }
 
 func Guidance(state *vault.CodexState) string {
-	var message string
 	switch state.Mode {
 	case "cli":
-		message = "Run codex --profile " + ProfileName + "."
+		return "Run codex --profile " + Profile(state) + "."
 	case "desktop":
-		message = "Select CLIRelay Companion in the desktop app's Model Providers & Gateways settings. Use model " + state.Model + "."
+		return "Restart the desktop app and start a new chat."
 	default:
-		message = "Start a new Codex CLI session or desktop chat to use the shared provider."
+		return "Restart the desktop app and start a new chat. You can also run codex --profile " + Profile(state) + "."
 	}
-	return strings.TrimSpace(message + " Sign out of your OS session and sign back in first so Codex can inherit the new environment variable.")
 }

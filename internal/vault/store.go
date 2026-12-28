@@ -1,6 +1,8 @@
 package vault
 
 import (
+	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -11,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/fmotalleb/clirelay-companion/internal/files"
 	"github.com/fmotalleb/clirelay-companion/internal/portal"
@@ -34,6 +37,8 @@ type Config struct {
 
 type CodexState struct {
 	Home           string  `json:"home"`
+	Profile        string  `json:"profile,omitempty"`
+	ActiveDefaults bool    `json:"active_defaults,omitempty"`
 	ProviderID     string  `json:"provider_id"`
 	Model          string  `json:"model"`
 	Mode           string  `json:"mode"`
@@ -110,17 +115,44 @@ func randomBytes(n int) ([]byte, error) {
 	return data, err
 }
 
+var ErrBusy = errors.New("another operation is updating cliagent")
+var ErrPassphrase = errors.New("vault is locked, enter the vault passphrase in a terminal")
+
 func Lock(dir string) (func(), error) {
+	return lockFile(nil, dir, "agent.lock")
+}
+
+func DaemonLock(dir string) (func(), error) {
+	return lockFile(nil, dir, "daemon.lock")
+}
+
+func WaitLock(ctx context.Context, dir string) (func(), error) {
+	return lockFile(ctx, dir, "agent.lock")
+}
+
+// Editors keep this lock until the daemon can safely reopen the vault.
+// The OS releases it even if an interactive command is interrupted.
+func EditLock(ctx context.Context, dir string) (func(), error) {
+	return lockFile(ctx, dir, "edit.lock")
+}
+
+func lockFile(ctx context.Context, dir, name string) (func(), error) {
 	if err := privateDir(dir); err != nil {
 		return nil, err
 	}
-	lock := flock.New(filepath.Join(dir, "agent.lock"))
-	ok, err := lock.TryLock()
+	lock := flock.New(filepath.Join(dir, name))
+	var ok bool
+	var err error
+	if ctx == nil {
+		ok, err = lock.TryLock()
+	} else {
+		ok, err = lock.TryLockContext(ctx, 50*time.Millisecond)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
-		return nil, errors.New("agent data is in use; stop the daemon before changing setup, configuration, or Codex settings")
+		return nil, ErrBusy
 	}
 	return sync.OnceFunc(func() { _ = lock.Close() }), nil
 }
@@ -195,7 +227,7 @@ func Open(dir string, passphrase []byte) (*Store, *Data, error) {
 		s.key, err = unprotect(e.Reference, e.Material)
 	case "passphrase":
 		if len(e.Material) != 16 || len(passphrase) == 0 {
-			return nil, nil, errors.New("vault is locked; enter the vault passphrase in a terminal")
+			return nil, nil, ErrPassphrase
 		}
 		s.key = passphraseKey(passphrase, e.Material)
 	default:
@@ -272,4 +304,29 @@ func (s *Store) decode(payload []byte) (*Data, error) {
 		return nil, fmt.Errorf("invalid saved configuration: %w", err)
 	}
 	return &result, nil
+}
+
+// Reload reuses the unlocked key unless a concurrent rotation changed the vault.
+func (s *Store) Reload() (*Data, error) {
+	var e envelope
+	if err := files.Read(filepath.Join(s.dir, "vault.json"), &e); err != nil {
+		return nil, err
+	}
+	if e.Version != s.header.Version || e.Mode != s.header.Mode || e.Reference != s.header.Reference || !bytes.Equal(e.Material, s.header.Material) {
+		next, data, err := Open(s.dir, nil)
+		if err != nil {
+			return nil, err
+		}
+		s.Close()
+		*s = *next
+		return data, nil
+	}
+	return s.decode(e.Payload)
+}
+
+func (s *Store) KeyFile() string {
+	if s.header.Mode == "file" {
+		return s.header.Reference
+	}
+	return ""
 }

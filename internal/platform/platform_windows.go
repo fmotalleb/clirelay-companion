@@ -2,6 +2,8 @@ package platform
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -95,42 +97,50 @@ func Environment(ctx context.Context, action, key string) error {
 	if err != nil && !errors.Is(err, registry.ErrNotExist) {
 		return err
 	}
-	if exists && actual != key {
-		return errors.New("CLIRELAY_API_KEY already has an unmanaged value")
+	if exists && actual != key && action != "replace" {
+		return ErrEnvironmentExists
 	}
 	if action == "status" {
 		if !exists {
-			return errors.New("machine-wide CLIRELAY_API_KEY is absent")
+			return ErrEnvironmentMissing
 		}
 		return nil
 	}
-	if !windows.GetCurrentProcessToken().IsElevated() {
-		return errors.New("open an elevated terminal as the same user for machine-wide Codex configuration")
+	if action == "check" {
+		if exists {
+			return ErrEnvironmentExists
+		}
+		return nil
+	}
+	if action == "restore" && !exists || action == "set" && exists {
+		return nil
 	}
 	switch action {
-	case "check":
-		if exists {
-			return errors.New("machine-wide CLIRELAY_API_KEY already exists")
-		}
-		return nil
-	case "set":
-		if exists {
-			return nil
-		}
+	case "set", "replace":
 		dir, err := windows.GetSystemDirectory()
 		if err != nil {
 			return err
 		}
-		cmd := exec.CommandContext(ctx, filepath.Join(dir, "setx.exe"), environmentName, key, "/M")
-		if err := cmd.Run(); err != nil {
-			return errors.New("setx could not register the machine-wide key")
+		path := filepath.Join(dir, "setx.exe")
+		if windows.GetCurrentProcessToken().IsElevated() {
+			err = exec.CommandContext(ctx, path, environmentName, key, "/M").Run()
+		} else {
+			err = elevate(path, environmentName+" "+key+" /M")
+		}
+		if err != nil {
+			return errors.New("setx could not register the machine-wide key, check the Windows elevation prompt")
 		}
 		if err := Environment(ctx, "status", key); err != nil {
 			return err
 		}
 	case "restore":
-		if !exists {
-			return nil
+		if !windows.GetCurrentProcessToken().IsElevated() {
+			exe, err := os.Executable()
+			if err != nil {
+				return err
+			}
+			digest := sha256.Sum256([]byte(key))
+			return elevate(exe, "internal-environment restore "+hex.EncodeToString(digest[:]))
 		}
 		k, err := registry.OpenKey(registry.LOCAL_MACHINE, machineEnvironment, registry.QUERY_VALUE|registry.SET_VALUE)
 		if err != nil {
@@ -151,7 +161,56 @@ func Environment(ctx context.Context, action, key string) error {
 	return nil
 }
 
-func EnvironmentHelper([]string) error { return errors.New("this command is Linux-only") }
+// Use the native UAC prompt and wait for completion before committing TOML.
+func elevate(path, args string) error {
+	type shellExecuteInfo struct {
+		Size, Mask                        uint32
+		Window                            uintptr
+		Verb, File, Parameters, Directory *uint16
+		Show                              int32
+		Instance, IDList                  uintptr
+		Class                             *uint16
+		ClassKey                          uintptr
+		HotKey                            uint32
+		Icon                              uintptr
+		Process                           windows.Handle
+	}
+	info := shellExecuteInfo{Mask: 0x40 | 0x100, Verb: windows.StringToUTF16Ptr("runas"), File: windows.StringToUTF16Ptr(path), Parameters: windows.StringToUTF16Ptr(args)}
+	info.Size = uint32(unsafe.Sizeof(info))
+	ok, _, _ := shell32.NewProc("ShellExecuteExW").Call(uintptr(unsafe.Pointer(&info)))
+	if ok == 0 || info.Process == 0 {
+		return errors.New("Windows elevation was cancelled or unavailable")
+	}
+	defer windows.CloseHandle(info.Process)
+	if _, err := windows.WaitForSingleObject(info.Process, windows.INFINITE); err != nil {
+		return err
+	}
+	var code uint32
+	if err := windows.GetExitCodeProcess(info.Process, &code); err != nil || code != 0 {
+		return errors.New("elevated environment operation failed")
+	}
+	return nil
+}
+
+func EnvironmentHelper(args []string) error {
+	if !windows.GetCurrentProcessToken().IsElevated() || len(args) != 2 || args[0] != "restore" {
+		return errors.New("invalid environment helper invocation")
+	}
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, machineEnvironment, registry.QUERY_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	key, _, err := k.GetStringValue(environmentName)
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256([]byte(key))
+	if hex.EncodeToString(digest[:]) != args[1] {
+		return ErrEnvironmentExists
+	}
+	return Environment(context.Background(), "restore", key)
+}
 
 type automation struct{ values []*ole.VARIANT }
 

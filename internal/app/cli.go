@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,10 +23,11 @@ import (
 )
 
 type application struct {
-	dir      string
-	in       *os.File
-	reader   *bufio.Reader
-	out, err io.Writer
+	environment func(context.Context, string, string) error
+	dir         string
+	in          *os.File
+	reader      *bufio.Reader
+	out, err    io.Writer
 }
 
 func Run(ctx context.Context, args []string, in *os.File, out, errOut io.Writer) int {
@@ -87,7 +89,7 @@ func (a application) run(ctx context.Context, args []string) error {
 		}
 		switch name {
 		case "config":
-			return a.config(args[0], args[1:])
+			return a.config(ctx, args[0], args[1:])
 		case "service":
 			return a.service(ctx, args[0], args[1:])
 		default:
@@ -141,6 +143,7 @@ func parse(f *flag.FlagSet, args []string) error {
 }
 
 func (a application) register() (string, error) {
+	fmt.Fprintln(a.err, "Registering cliagent and updating any previous cliagent installation.")
 	bin, err := platform.InstallCommand()
 	if err != nil {
 		return "", err
@@ -317,7 +320,7 @@ func (a application) inspect(ctx context.Context, command string, args []string)
 	}
 }
 
-func (a application) config(command string, args []string) error {
+func (a application) config(ctx context.Context, command string, args []string) error {
 	f := a.flags("config " + command)
 	var port int
 	var threshold float64
@@ -340,14 +343,30 @@ func (a application) config(command string, args []string) error {
 	default:
 		return errors.New("unknown config command")
 	}
+	var pass []byte
+	var err error
 	if command == "update" || command == "rotate-vault" {
-		unlock, err := vault.Lock(a.dir)
+		if command == "update" && f.NFlag() == 0 {
+			return errors.New("specify --port, --threshold, or --monitor")
+		}
+		pass, err = a.editPassphrase(false)
+		if err != nil {
+			return err
+		}
+		defer clear(pass)
+		unlock, err := a.edit(ctx, pass)
 		if err != nil {
 			return err
 		}
 		defer unlock()
 	}
-	store, data, err := a.open(true)
+	var store *vault.Store
+	var data *vault.Data
+	if pass != nil {
+		store, data, err = vault.Open(a.dir, pass)
+	} else {
+		store, data, err = a.open(true)
+	}
 	if err != nil {
 		return err
 	}
@@ -364,6 +383,9 @@ func (a application) config(command string, args []string) error {
 		}
 		fmt.Fprintln(a.out, "Exported the local REST token to", path)
 	case "rotate-vault":
+		if passphrase {
+			fmt.Fprintln(a.err, "A new passphrase requires an interactive unlock. A background daemon will stop until you run cliagent daemon in a terminal.")
+		}
 		opts, err := a.protection(keyFile, passphrase, false)
 		if err != nil {
 			return err
@@ -377,14 +399,12 @@ func (a application) config(command string, args []string) error {
 		if err := next.Save(data); err != nil {
 			return err
 		}
-		fmt.Fprintln(a.out, "Vault protection rotated. Start the daemon to resume monitoring.")
+		fmt.Fprintln(a.out, "Vault protection rotated.")
 		if err := store.Retire(); err != nil {
 			return fmt.Errorf("vault rotated but the previous protection key could not be removed: %w", err)
 		}
 	case "update":
-		if f.NFlag() == 0 {
-			return errors.New("specify --port, --threshold, or --monitor")
-		}
+		oldPort := data.Config.Port
 		f.Visit(func(opt *flag.Flag) {
 			switch opt.Name {
 			case "port":
@@ -398,10 +418,24 @@ func (a application) config(command string, args []string) error {
 		if err := data.Config.Validate(); err != nil {
 			return err
 		}
+		if err := checkPort(oldPort, data.Config.Port); err != nil {
+			return err
+		}
 		if err := store.Save(data); err != nil {
 			return err
 		}
-		fmt.Fprintln(a.out, "Configuration saved. Start the daemon to apply changes.")
+		fmt.Fprintln(a.out, "Configuration saved.")
 	}
 	return nil
+}
+
+func checkPort(old, next int) error {
+	if old == next {
+		return nil
+	}
+	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", next))
+	if err != nil {
+		return fmt.Errorf("cannot move the daemon to port %d: %w", next, err)
+	}
+	return listener.Close()
 }

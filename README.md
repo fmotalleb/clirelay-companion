@@ -15,21 +15,33 @@ For automation, use `cliagent setup --non-interactive --portal https://relay.exa
 - `cliagent daemon` runs in the foreground. Setup can also enable a Windows logon task or an optional systemd user service on Linux.
 - `cliagent service install` enables startup and starts the daemon. Use `service start`, `service stop`, `service status`, or `service uninstall` to manage it. The Windows task runs when the owning user is logged in.
 - `cliagent status`, `cliagent quota [--json]`, and `cliagent events` query the running daemon. The most recent successful quota snapshot remains readable when upstream requests fail.
-- `cliagent config show` and `cliagent config validate` inspect saved settings. Stop the daemon for `config update` or a new `setup`, then start it again. If the daemon reports `reauth_required`, run setup to create a new session.
+- `cliagent config show` and `cliagent config validate` inspect saved settings. You can run `config update`, `setup`, and Codex commands while the daemon runs. It finishes any active poll, serves the cached quota during the change, and reloads the vault when the command exits. An older foreground daemon needs a one-time restart with the updated binary. If the daemon reports `reauth_required`, run setup to create a new session.
 
 Background logs are written to `daemon.log` under the agent's user configuration directory. The agent reports unavailable desktop notifications in the event history, which also works in headless sessions.
 
 ## Codex
 
-Run `cliagent codex configure --mode cli|desktop|both` with the daemon stopped. Use `--key-id` to choose a key and `--model` to choose a model exposed by the gateway. The CLI uses `codex --profile clirelay` for CLI-only setup. Desktop-only setup adds a gateway to select in the desktop app. Selecting both replaces the shared default provider and model with the selected gateway and model. Use `cliagent codex status` to inspect the setup. Use `cliagent codex restore` to remove settings the agent applied. Stop the daemon before configuring or restoring.
+Run `cliagent codex configure --mode desktop` to set the active model and provider in the shared Codex configuration. This also changes the defaults for CLI sessions that read the same file. Restart the desktop app and open a new chat.
 
-The integration sets `CLIRELAY_API_KEY` in the **machine-wide plaintext environment**. Other accounts on the machine may be able to read the key. On Windows, open an elevated terminal as the same user because setup uses `setx /M`, which also receives the key in its arguments. On Linux, setup uses `sudo` to update `/etc/environment`. Sign out of the OS and sign back in after configuration or restore. Linux clients need a login environment that reads `/etc/environment`. Non-interactive Codex setup requires `--allow-machine-env`.
+| Mode | Configuration |
+| --- | --- |
+| `--mode cli` | Writes a named profile. Run `codex --profile clirelay` to use it. |
+| `--mode desktop` | Sets the top-level `model` and `model_provider` in `config.toml`. |
+| `--mode both` | Sets the shared defaults and writes a named CLI profile. |
+
+Pass `--profile team` to setup or configure to use `codex --profile team`. The first profile defaults to `clirelay`. Subsequent runs remember the profile, mode and selected key when still available. Use `--key-id` to switch keys. The default model comes from the most recent `created` timestamp in the gateway model list. For equal or missing timestamps, cliagent compares numeric versions in model IDs. Press Enter to accept the suggested model, or use `--model` to choose one explicitly.
+
+Re-run configure to change modes, refresh a rotated key, or migrate an earlier provider URL to `/v1/`. The agent checks the new settings before replacing its previous configuration. Use `cliagent codex status` to check the active settings and `cliagent codex restore` to remove the managed profile and provider and recover prior defaults.
+
+The integration sets `CLIRELAY_API_KEY` in the **machine-wide plaintext environment**. Other accounts on the machine may be able to read the key. Windows prompts for elevation to run `setx /M`, which receives the key in its arguments. Linux uses `sudo` to update `/etc/environment`. If a key already exists, the agent asks before replacing it. A matching key already managed by cliagent can be reused. Replacement discards the previous machine-wide value. Sign out and back in after a key change so Codex inherits it. Linux clients need a login environment that reads `/etc/environment`.
+
+For non-interactive configuration, pass `--allow-machine-env` to authorize machine-wide key storage. Add `--replace-env` to authorize replacing an existing value.
 
 ## Vault and localhost API
 
 The agent keeps encrypted state under `$XDG_CONFIG_HOME/cliagent` or `~/.config/cliagent` on Linux and `%AppData%\cliagent` on Windows. Windows uses current-user DPAPI. Linux defaults to the unlocked Secret Service collection. For unattended headless Linux, pass `--vault-key-file` with an operator-provisioned file containing 32 random bytes, outside the agent directory with owner-only access. Alternatively, `--vault-passphrase` prompts for a passphrase and requires an interactive foreground daemon. In non-interactive setup, `--vault-passphrase-stdin` reads the vault passphrase from the second stdin line.
 
-Stop the daemon before using `cliagent config rotate-vault`. To change the Linux protection method, pass `--vault-key-file` or `--vault-passphrase`. To migrate from a passphrase to automatic startup, rotate to an external key file or to the platform vault, then install the service. Keep a secure copy of an external key file if recovery is needed. If the protection key is lost, stop the daemon, move `vault.json` to a safe location and run setup again. Any Codex configuration and machine-wide key left by the old vault must be removed manually before reconfiguring.
+Use `cliagent config rotate-vault` to rotate vault protection. Switching to a new passphrase requires an interactive unlock. To change the Linux protection method, pass `--vault-key-file` or `--vault-passphrase`. To migrate from a passphrase to automatic startup, rotate to an external key file or to the platform vault, then install the service. Keep a secure copy of an external key file if recovery is needed. If the protection key is lost, stop the daemon, move `vault.json` to a safe location and run setup again. Any Codex configuration and machine-wide key left by the old vault must be removed manually before reconfiguring.
 
 The daemon binds to `127.0.0.1:18765` by default. Every route requires an `Authorization: Bearer <token>` header. To use your own local API client, run `cliagent config export-api-token` to export the token to an owner-only file inside the agent directory. Remove that export when it is no longer needed. The API returns account and quota metadata.
 
@@ -40,6 +52,7 @@ The daemon binds to `127.0.0.1:18765` by default. Every route requires an `Autho
 | `GET /api/v1/account` | Portal URL, username, and selected key ID |
 | `GET /api/v1/health` | Daemon liveness |
 | `GET /api/v1/events` | Recent quota alerts and related events |
+| `POST /api/v1/control/pause` | Coordinate a vault update with the CLI and resume automatically |
 | `POST /api/v1/control/stop` | Graceful daemon shutdown |
 
 ## Build and verify

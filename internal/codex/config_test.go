@@ -99,3 +99,126 @@ func TestCLIProfileIsIsolatedAndRestoreRefusesUserEdits(t *testing.T) {
 		t.Fatalf("profile still exists: %v", err)
 	}
 }
+
+func TestMigrateDesktopRegistrationAndChangeModes(t *testing.T) {
+	dir := t.TempDir()
+	old := &vault.CodexState{Home: dir, ProviderID: ProviderID, Gateway: "https://relay.example/v1", Model: "v1", Mode: "desktop"}
+	const defaults = "model = 'existing'\nmodel_provider = 'other'\n"
+	if err := os.WriteFile(path(old), append([]byte(defaults), block(old)...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if Status(old) == nil {
+		t.Fatal("inactive legacy desktop registration reported as active")
+	}
+	for _, mode := range []string{"desktop", "both", "cli", "both", "desktop"} {
+		next := &vault.CodexState{Home: dir, ProviderID: ProviderID, Gateway: "https://relay.example/v1", Model: "latest", Mode: mode, Profile: "my-profile"}
+		changes, err := Prepare(old, next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := changes.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := Status(next); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, "config.toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := document(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode == "cli" {
+			if doc["model"] != "existing" || doc["model_provider"] != "other" {
+				t.Fatal("CLI mode changed the defaults")
+			}
+		} else if doc["model"] != "latest" || doc["model_provider"] != ProviderID ||
+			providerIn(doc, ProviderID).(map[string]any)["base_url"] != "https://relay.example/v1/" {
+			t.Fatalf("desktop defaults or URL missing: %s", raw)
+		}
+		if _, err := os.Stat(profilePath(next)); (mode == "desktop") != os.IsNotExist(err) {
+			t.Fatalf("unexpected profile in %s: %v", mode, err)
+		}
+		old = next
+	}
+	if err := Apply(old, true); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path(old))
+	if err != nil || string(raw) != defaults {
+		t.Fatalf("incorrect restore: %q %v", raw, err)
+	}
+}
+
+func TestProfileNames(t *testing.T) {
+	if Profile(nil) != "clirelay" {
+		t.Fatal("invalid profile default")
+	}
+	for _, name := range []string{"", "../other", "x.y", "a/b", "a\\b", "a b"} {
+		if ValidateProfile(name) == nil {
+			t.Fatalf("invalid profile %q accepted", name)
+		}
+	}
+}
+
+func TestReconfigureLegacyProfileWithManualURLFix(t *testing.T) {
+	old := &vault.CodexState{Home: t.TempDir(), Mode: "cli", ProviderID: ProviderID, Gateway: "https://relay.example/v1", Model: "old"}
+	fixed := *old
+	fixed.Gateway += "/"
+	if err := os.WriteFile(path(old), profile(&fixed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	next := &vault.CodexState{Home: old.Home, Mode: "desktop", Profile: ProfileName, ProviderID: ProviderID, Gateway: fixed.Gateway, Model: "new"}
+	changes, err := Prepare(old, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := changes.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := Status(next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path(old)); !os.IsNotExist(err) {
+		t.Fatal("previous CLI profile remained after switching to desktop")
+	}
+}
+
+func TestReconfigurePreservesDesktopSelectionForRestore(t *testing.T) {
+	first := &vault.CodexState{Home: t.TempDir(), ProviderID: ProviderID, Gateway: "https://relay.example/v1", Mode: "desktop", Model: "original"}
+	if err := Apply(first, false); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path(first))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path(first), bytes.Replace(raw, []byte("original"), []byte("chosen-in-desktop"), 1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	second := *first
+	second.Model = "latest"
+	changes, err := Prepare(first, &second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := changes.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := Status(&second); err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(&second, true); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = os.ReadFile(path(first))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := document(raw)
+	if err != nil || doc["model"] != "chosen-in-desktop" || doc["model_provider"] != nil {
+		t.Fatal("restore lost a user selection")
+	}
+}

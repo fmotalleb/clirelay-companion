@@ -24,11 +24,21 @@ const pollInterval = 5 * time.Minute
 func (a application) daemon(ctx context.Context, background bool) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	unlock, err := vault.Lock(a.dir)
+	release, err := vault.DaemonLock(a.dir)
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	defer release()
+	gate, err := vault.EditLock(ctx, a.dir)
+	if err != nil {
+		return err
+	}
+	unlock, err := vault.Lock(a.dir)
+	gate()
+	if err != nil {
+		return err
+	}
+	defer func() { unlock() }()
 	log := slog.New(slog.NewTextHandler(a.err, nil))
 	if background {
 		platform.DetachConsole()
@@ -48,62 +58,123 @@ func (a application) daemon(ctx context.Context, background bool) error {
 		log.Error("could not open vault", "error", err)
 		return err
 	}
-	defer store.Close()
-	client, err := portal.New(data.Config.Portal)
-	if err != nil {
-		return err
-	}
+	defer func() { store.Close() }()
 	closeWindow := platform.SessionShutdown(cancel)
 	defer closeWindow()
-
-	api := &localapi.API{}
-	monitor := monitor{
-		client: client, store: store, data: data, api: api, log: log,
-		view: localapi.View{
-			Status:  localapi.Status{State: "starting", Monitoring: data.Config.Monitor, Threshold: data.Config.Threshold, StartedAt: time.Now().UTC()},
-			Account: localapi.Account{Username: data.Config.Username, Portal: data.Config.Portal, KeyID: data.Config.KeyID},
-		},
-	}
-	monitor.publish(true, "", "")
-	server := api.Server(data.Config.Port, data.Token, cancel)
-	listener, err := net.Listen("tcp4", server.Addr)
-	if err != nil {
-		log.Error("daemon could not listen", "address", server.Addr, "error", err)
-		return fmt.Errorf("could not bind daemon to %s: %w", server.Addr, err)
-	}
-	defer listener.Close()
-	serverDone := make(chan error, 1)
-	go func() { serverDone <- server.Serve(listener) }()
-	pollDone := make(chan error, 1)
-	go func() { pollDone <- monitor.run(ctx) }()
-	log.Info("daemon listening", "address", server.Addr)
-	var runErr error
-	pollFinished := false
-	select {
-	case <-ctx.Done():
-	case runErr = <-pollDone:
-		pollFinished = true
-	case runErr = <-serverDone:
-		if errors.Is(runErr, http.ErrServerClosed) {
-			runErr = nil
+	api := &localapi.API{Pause: make(chan struct{}, 1)}
+	started := time.Now().UTC()
+	var server *http.Server
+	var port int
+	var retryAt time.Time
+	defer func() {
+		if server != nil {
+			stopServer(server, log)
+		}
+		log.Info("daemon stopped")
+	}()
+	for ctx.Err() == nil {
+		client, err := portal.New(data.Config.Portal)
+		if err != nil {
+			return err
+		}
+		m := monitor{
+			client: client, store: store, data: data, api: api, log: log,
+			view: localapi.View{
+				Status:  localapi.Status{State: "starting", Monitoring: data.Config.Monitor, Threshold: data.Config.Threshold, StartedAt: started},
+				Account: localapi.Account{Username: data.Config.Username, Portal: data.Config.Portal, KeyID: data.Config.KeyID},
+			},
+		}
+		m.publish(true, "", "")
+		if port != data.Config.Port {
+			next := api.Server(data.Config.Port, data.Token, cancel)
+			listener, err := net.Listen("tcp4", next.Addr)
+			if err != nil {
+				if server == nil {
+					return fmt.Errorf("could not bind daemon to %s: %w", next.Addr, err)
+				}
+				log.Error("could not change daemon port, keeping current listener", "error", err)
+				data.Config.Port = port
+				if err := store.Save(data); err != nil {
+					return err
+				}
+			} else {
+				go func() {
+					if err := next.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+						log.Error("daemon HTTP server failed", "error", err)
+						cancel()
+					}
+				}()
+				if server != nil {
+					stopServer(server, log)
+				}
+				server, port = next, data.Config.Port
+				log.Info("daemon listening", "address", server.Addr)
+			}
+		}
+		err = m.run(ctx, retryAt)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if !errors.Is(err, errPause) {
+			log.Error("daemon failed", "error", err)
+			return err
+		}
+		if m.view.Status.State == "retrying" && m.view.Status.NextPollAt != nil {
+			retryAt = *m.view.Status.NextPollAt
+		} else {
+			retryAt = time.Time{}
+		}
+		m.publish(true, "configuring", "")
+		unlock()
+		// The editor holds edit.lock until all its changes are on disk. The
+		// OS also releases it if an interactive command is interrupted.
+		gate, err := vault.EditLock(ctx, a.dir)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		relock, err := vault.Lock(a.dir)
+		gate()
+		if err != nil {
+			return err
+		}
+		unlock = relock
+		previous := data
+		data, err = store.Reload()
+		if errors.Is(err, vault.ErrPassphrase) {
+			if background {
+				log.Info("vault now requires a passphrase, stopping background monitoring")
+				return nil
+			}
+			store.Close()
+			reopened, current, unlockErr := a.open(true)
+			if unlockErr != nil {
+				return unlockErr
+			}
+			store, data, err = reopened, current, nil
+		}
+		if err != nil {
+			log.Error("could not reload vault", "error", err)
+			return err
+		}
+		if previous.Config.Portal != data.Config.Portal || previous.Session.User.ID != data.Session.User.ID {
+			retryAt = time.Time{}
 		}
 	}
-	cancel()
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 6*time.Second)
-	defer shutdownCancel()
-	shutdownErr := server.Shutdown(shutdownCtx)
-	if shutdownErr != nil {
+	return nil
+}
+
+var errPause = errors.New("pause for configuration")
+
+func stopServer(server *http.Server, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	if err := server.Shutdown(ctx); err != nil {
+		log.Error("closing daemon listener", "error", err)
 		_ = server.Close()
 	}
-	if !pollFinished {
-		<-pollDone
-	}
-	if runErr != nil {
-		log.Error("daemon failed", "error", runErr)
-	} else {
-		log.Info("daemon stopped")
-	}
-	return errors.Join(runErr, shutdownErr)
 }
 
 type monitor struct {
@@ -126,16 +197,21 @@ func (m *monitor) publish(stale bool, state, message string) {
 	m.api.Publish(m.view)
 }
 
-func (m *monitor) run(ctx context.Context) error {
+func (m *monitor) run(ctx context.Context, retryAt time.Time) error {
 	if !m.data.Config.Monitor {
 		m.publish(true, "monitoring_disabled", "")
-		<-ctx.Done()
-		return nil
+		return m.sleep(ctx, nil)
 	}
 	if m.data.Reauth {
 		m.publish(true, "reauth_required", portal.ErrReauthenticate.Error())
-		<-ctx.Done()
-		return nil
+		return m.sleep(ctx, nil)
+	}
+	if delay := time.Until(retryAt); delay > 0 {
+		m.view.Status.NextPollAt = &retryAt
+		m.publish(true, "retrying", "Waiting for the scheduled retry")
+		if err := m.sleep(ctx, time.After(delay)); err != nil {
+			return err
+		}
 	}
 	var failures int
 	for {
@@ -152,8 +228,7 @@ func (m *monitor) run(ctx context.Context) error {
 			}
 			m.log.Warn("portal session requires setup")
 			m.publish(true, "reauth_required", portal.ErrReauthenticate.Error())
-			<-ctx.Done()
-			return nil
+			return m.sleep(ctx, nil)
 		case errors.Is(err, errSave):
 			return err
 		case err != nil:
@@ -162,17 +237,28 @@ func (m *monitor) run(ctx context.Context) error {
 			m.schedule(delay)
 			m.log.Warn("quota poll failed", "error", err, "retry_in", delay)
 			m.publish(true, "retrying", err.Error())
-			if !wait(ctx, delay) {
-				return nil
+			if err := m.sleep(ctx, time.After(delay)); err != nil {
+				return err
 			}
 		default:
 			failures = 0
 			m.schedule(pollInterval)
 			m.publish(false, "ready", "")
-			if !wait(ctx, pollInterval) {
-				return nil
+			if err := m.sleep(ctx, time.After(pollInterval)); err != nil {
+				return err
 			}
 		}
+	}
+}
+
+func (m *monitor) sleep(ctx context.Context, tick <-chan time.Time) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-m.api.Pause:
+		return errPause
+	case <-tick:
+		return nil
 	}
 }
 

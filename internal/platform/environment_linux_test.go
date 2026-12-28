@@ -31,3 +31,24 @@ func TestMachineEnvironmentRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestExplicitReplacementCollapsesExistingAssignments(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "environment")
+	const input = "# Keep this\nCLIRELAY_API_KEY=old\nexport CLIRELAY_API_KEY=\"another\"\nLANG=C\n"
+	if err := os.WriteFile(path, []byte(input), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := editEnvironment(path, "set", "new"); err == nil {
+		t.Fatal("unexpected implicit overwrite")
+	}
+	if err := editEnvironment(path, "replace", "new"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(result) != "# Keep this\nLANG=C\nCLIRELAY_API_KEY=new\n" {
+		t.Error("replacement dropped other lines or retained multiple keys")
+	}
+}

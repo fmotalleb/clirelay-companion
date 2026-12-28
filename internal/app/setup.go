@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fmotalleb/clirelay-companion/internal/portal"
@@ -16,9 +18,10 @@ import (
 )
 
 type setupOptions struct {
-	conf                                                                                vault.Config
-	cli, desktop, service, noninteractive, passphrase, passphraseStdin, allowMachineEnv bool
-	keyFile, model, keyID                                                               string
+	conf                                                               vault.Config
+	cli, desktop, service, noninteractive, passphrase, passphraseStdin bool
+	keyFile                                                            string
+	codexOptions
 }
 
 func (a application) setup(ctx context.Context, args []string) error {
@@ -35,10 +38,8 @@ func (a application) setup(ctx context.Context, args []string) error {
 	f.BoolVar(&o.noninteractive, "non-interactive", false, "read the portal password from the first stdin line")
 	f.BoolVar(&o.passphrase, "vault-passphrase", false, "use a passphrase-protected vault")
 	f.BoolVar(&o.passphraseStdin, "vault-passphrase-stdin", false, "read the vault passphrase from the second stdin line")
-	f.BoolVar(&o.allowMachineEnv, "allow-machine-env", false, "acknowledge the machine-wide plaintext Codex environment key")
+	o.codexOptions.flags(f)
 	f.StringVar(&o.keyFile, "vault-key-file", "", "Linux external file containing a 32-byte vault key")
-	f.StringVar(&o.model, "model", "", "Codex model ID")
-	f.StringVar(&o.keyID, "key-id", "", "CLIRelay key ID for Codex")
 	if err := parse(f, args); err != nil {
 		return err
 	}
@@ -109,51 +110,28 @@ func (a application) setup(ctx context.Context, args []string) error {
 		return errors.New("use --vault-passphrase-stdin for non-interactive passphrase setup")
 	}
 
-	unlock, err := vault.Lock(a.dir)
-	if err != nil {
-		return err
-	}
-	defer unlock()
 	mode, err := vault.ReadMode(a.dir)
 	existing := err == nil
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if existing && (o.keyFile != "" || o.passphrase && mode != "passphrase") {
+	if existing && o.passphrase && mode != "passphrase" {
 		return errors.New("use config rotate-vault to change protection for an existing vault")
 	}
 	if o.service && (mode == "passphrase" || o.passphrase || o.passphraseStdin) {
 		return errors.New("automatic startup requires platform vault protection or an external Linux key file")
 	}
 
+	if existing && mode == "passphrase" && o.noninteractive && !o.passphraseStdin {
+		return errors.New("provide --vault-passphrase-stdin to unlock the existing vault")
+	}
+	pass, err := a.editPassphrase(o.passphraseStdin)
+	if err != nil {
+		return err
+	}
+	defer clear(pass)
 	var store *vault.Store
 	var data *vault.Data
-	if existing {
-		if mode == "passphrase" && o.noninteractive {
-			if !o.passphraseStdin {
-				return errors.New("provide --vault-passphrase-stdin to unlock the existing vault")
-			}
-			pass, err := a.secret("", false)
-			if err != nil {
-				return err
-			}
-			store, data, err = vault.Open(a.dir, pass)
-			clear(pass)
-			if err != nil {
-				return err
-			}
-		} else {
-			store, data, err = a.open(true)
-			if err != nil {
-				return err
-			}
-		}
-		defer store.Close()
-		if data.Codex != nil && (data.Config.Portal != o.conf.Portal || data.Config.Username != o.conf.Username) {
-			return errors.New("restore the existing Codex configuration before changing portal accounts")
-		}
-	}
-
 	client, err := portal.New(o.conf.Portal)
 	if err != nil {
 		return err
@@ -175,7 +153,32 @@ func (a application) setup(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	if !existing {
+	release, err := a.edit(ctx, pass)
+	if err != nil {
+		return err
+	}
+	unlock := sync.OnceFunc(release)
+	defer unlock()
+	_, checkErr := vault.ReadMode(a.dir)
+	if (checkErr == nil) != existing {
+		return errors.New("another setup changed the vault during authentication, retry setup")
+	}
+	if existing {
+		store, data, err = vault.Open(a.dir, pass)
+		if err != nil {
+			return err
+		}
+		defer store.Close()
+		if err := checkPort(data.Config.Port, o.conf.Port); err != nil {
+			return err
+		}
+		if o.keyFile != "" {
+			path, err := filepath.Abs(o.keyFile)
+			if err != nil || store.KeyFile() != path {
+				return errors.New("use config rotate-vault to change the protection key file")
+			}
+		}
+	} else {
 		opts, err := a.protection(o.keyFile, o.passphrase || o.passphraseStdin, o.passphraseStdin)
 		if err != nil {
 			return err
@@ -196,7 +199,10 @@ func (a application) setup(ctx context.Context, args []string) error {
 		o.conf.KeyID = data.Config.KeyID
 	} else {
 		if data.Codex != nil {
-			return errors.New("restore the existing Codex configuration before changing the account identity")
+			fmt.Fprintln(a.err, "The portal account changed. Restoring the previous Codex settings first.")
+			if err := a.restoreCodex(ctx, store, data); err != nil {
+				return err
+			}
 		}
 		data.Quota = quota.State{}
 	}
@@ -216,7 +222,8 @@ func (a application) setup(ctx context.Context, args []string) error {
 		if o.cli && o.desktop {
 			mode = "both"
 		}
-		codexErr = a.configureCodex(ctx, store, data, mode, o.keyID, o.model, !o.noninteractive, o.allowMachineEnv)
+		o.mode = mode
+		codexErr = a.configureCodex(ctx, store, data, o.codexOptions, !o.noninteractive)
 	}
 	unlock()
 	if o.service {

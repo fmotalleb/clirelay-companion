@@ -2,6 +2,7 @@ package portal
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,7 +50,7 @@ func New(raw string) (*Client, error) {
 	}}, nil
 }
 
-func (c *Client) GatewayURL() string { return c.base + "/v1" }
+func (c *Client) GatewayURL() string { return c.base + "/v1/" }
 
 type Failure struct {
 	Status     int
@@ -302,11 +304,23 @@ func (c *Client) Summary(ctx context.Context, token string) (Summary, error) {
 }
 
 func (c *Client) Models(ctx context.Context, key string) ([]string, error) {
-	var response struct{ Data []struct{ ID string } }
+	type model struct {
+		ID      string
+		Created int64
+	}
+	var response struct{ Data []model }
 	err := c.request(ctx, "GET", "/v1/models", key, nil, &response)
 	if err != nil {
 		return nil, err
 	}
+	// CLIRelay returns OpenAI model objects. Creation times can be absent or
+	// identical for all aliases, so compare version numbers within model IDs.
+	slices.SortStableFunc(response.Data, func(a, b model) int {
+		if a.Created != b.Created {
+			return cmp.Compare(b.Created, a.Created)
+		}
+		return compareVersions(a.ID, b.ID)
+	})
 	models := make([]string, 0, len(response.Data))
 	for _, model := range response.Data {
 		if model.ID != "" && !strings.ContainsAny(model.ID, "\r\n\x00") {
@@ -317,4 +331,31 @@ func (c *Client) Models(ctx context.Context, key string) ([]string, error) {
 		return nil, errors.New("gateway returned no models for the selected key")
 	}
 	return models, nil
+}
+
+// compareVersions keeps the gateway order for ties. Compare numeric sections
+// as digit strings so that 6.10 sorts ahead of 6.9 and large IDs cannot overflow.
+func compareVersions(a, b string) int {
+	next := func(id string) (string, string) {
+		for len(id) > 0 && (id[0] < '0' || id[0] > '9') {
+			id = id[1:]
+		}
+		i := 0
+		for i < len(id) && id[i] >= '0' && id[i] <= '9' {
+			i++
+		}
+		return strings.TrimLeft(id[:i], "0"), id[i:]
+	}
+	for a != "" || b != "" {
+		var x, y string
+		x, a = next(a)
+		y, b = next(b)
+		if len(x) != len(y) {
+			return len(y) - len(x)
+		}
+		if x != y {
+			return strings.Compare(y, x)
+		}
+	}
+	return 0
 }

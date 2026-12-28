@@ -206,7 +206,7 @@ func Environment(ctx context.Context, action, key string) error {
 	if !validEnvironmentKey(key) {
 		return errors.New("key has unsupported characters for machine-wide environment installation")
 	}
-	if os.Geteuid() == 0 || action == "status" {
+	if os.Geteuid() == 0 || action == "status" || action == "check" {
 		return editEnvironment("/etc/environment", action, key)
 	}
 	exe, err := os.Executable()
@@ -239,7 +239,7 @@ func EnvironmentHelper(args []string) error {
 }
 
 func editEnvironment(path, action, key string) error {
-	if action != "status" {
+	if action != "status" && action != "check" {
 		lock, err := os.OpenFile(path+".cliagent.lock", os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0600)
 		if err != nil {
 			return err
@@ -270,23 +270,32 @@ func editEnvironment(path, action, key string) error {
 	found := -1
 	for i, current := range lines {
 		entry := strings.TrimSpace(current)
-		entry = strings.TrimPrefix(entry, "export ")
+		if strings.HasPrefix(entry, "export ") || strings.HasPrefix(entry, "export\t") {
+			entry = strings.TrimSpace(entry[len("export"):])
+		}
 		name, _, hasValue := strings.Cut(entry, "=")
 		if !hasValue || strings.TrimSpace(name) != environmentName {
 			continue
 		}
+		if action == "replace" {
+			lines[i] = ""
+			continue
+		}
 		if found >= 0 || strings.TrimRight(current, "\r\n") != line {
-			return errors.New("CLIRELAY_API_KEY already has an unmanaged value")
+			return ErrEnvironmentExists
 		}
 		found = i
 	}
 	switch action {
 	case "check":
 		if found >= 0 {
-			return errors.New("CLIRELAY_API_KEY already exists")
+			return ErrEnvironmentExists
 		}
 		return nil
-	case "set":
+	case "set", "replace":
+		if action == "replace" {
+			content = []byte(strings.Join(lines, ""))
+		}
 		if found >= 0 {
 			return nil
 		}
@@ -305,7 +314,7 @@ func editEnvironment(path, action, key string) error {
 		return files.Write(path, []byte(strings.Join(lines, "")), mode)
 	case "status":
 		if found < 0 {
-			return errors.New("CLIRELAY_API_KEY is absent")
+			return ErrEnvironmentMissing
 		}
 		return nil
 	default:
