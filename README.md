@@ -4,6 +4,8 @@
 
 ## Set up
 
+Download the archive for your operating system and architecture from [GitHub Releases](https://github.com/fmotalleb/clirelay-companion/releases). Verify its SHA-256 digest against `checksums.txt` and extract the executable.
+
 Run `cliagent.exe setup` on Windows or `./cliagent setup` on Linux from the downloaded binary. Enter the portal URL, username, and password. The agent accepts an HTTP or HTTPS deployment base or the portal page URL ending in `/manage/apikey-lookup`. It validates the account before saving. The portal password is discarded after sign-in.
 
 On first interactive setup, Enter selects **Yes** for Codex CLI, Codex desktop, startup at login and quota monitoring. The separate prompt to store or replace the machine-wide API key also defaults to **Yes** during setup. Review that prompt carefully because other local users may read the key. Passphrase-protected vaults skip automatic startup.
@@ -51,7 +53,7 @@ The agent keeps encrypted state under `$XDG_CONFIG_HOME/cliagent` or `~/.config/
 
 Use `cliagent config rotate-vault` to rotate vault protection. Switching to a new passphrase requires an interactive unlock. To change the Linux protection method, pass `--vault-key-file` or `--vault-passphrase`. To migrate from a passphrase to automatic startup, rotate to an external key file or to the platform vault, then install the service. Keep a secure copy of an external key file if recovery is needed. If the protection key is lost, stop the daemon, move `vault.json` to a safe location and run setup again. Any Codex configuration and machine-wide key left by the old vault must be removed manually before reconfiguring.
 
-The daemon binds to `127.0.0.1:18765` by default. Every route requires an `Authorization: Bearer <token>` header. To use your own local API client, run `cliagent config export-api-token` to export the token to an owner-only file inside the agent directory. Remove that export when it is no longer needed. The API returns account and quota metadata.
+The daemon listens at `http://127.0.0.1:18765/api/v1` by default. Every route requires an `Authorization: Bearer <token>` header. Run `cliagent config export-api-token` to export the local token for your own client. See the [daemon API reference](docs/daemon-api.md) for Linux and Windows examples, response fields, polling states and errors.
 
 | Route | Response |
 | --- | --- |
@@ -62,6 +64,12 @@ The daemon binds to `127.0.0.1:18765` by default. Every route requires an `Autho
 | `GET /api/v1/events` | Recent quota alerts and related events |
 | `POST /api/v1/control/pause` | Coordinate a vault update with the CLI and resume automatically |
 | `POST /api/v1/control/stop` | Graceful daemon shutdown |
+
+## Release
+
+The [GitHub Actions workflow](.github/workflows/release.yml) runs on tag pushes. Use a semantic version tag such as `v1.2.3` or `v1.2.3-rc.1`. After the race tests pass, [GoReleaser](.goreleaser.yml) publishes a GitHub Release with Linux `.tar.gz` and Windows `.zip` archives for AMD64 and ARM64, plus `checksums.txt`. Each archive contains one executable. Tags with a prerelease suffix produce GitHub prereleases.
+
+To verify packaging locally without publishing, run `goreleaser check` and `goreleaser release --snapshot --clean` with GoReleaser v2.18.0. The second command replaces the contents of `dist/`.
 
 ## Build and verify
 
