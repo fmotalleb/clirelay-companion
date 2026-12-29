@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {accountQuota, limitName, percent} from './quota.js';
+import {accountQuota, limitName, percent, usageText} from './quota.js';
 
 const daily = {
     scope: 'account', metric: 'requests', window: 'day',
@@ -17,6 +17,13 @@ test('the most constrained account limit wins, even when a key is exhausted', ()
     assert.deepEqual(snapshot, {limits: [rule, daily], stale: true, observedAt});
     assert.equal(limitName(rule), 'Requests · 5 hours · team');
     assert.equal(limitName({...daily, window: 'rolling'}), 'Requests · rolling');
+});
+
+test('usage rounds to at most two decimal places without padding whole numbers', () => {
+    assert.equal(usageText({used: 1.678912, limit: 12.34123}),
+        `${(1.68).toLocaleString()} / ${(12.34).toLocaleString()} used`);
+    assert.equal(usageText({used: 45.2, limit: 50000}),
+        `${(45.2).toLocaleString()} / ${(50000).toLocaleString()} used`);
 });
 
 test('missing account limits are distinct from an exhausted account', () => {

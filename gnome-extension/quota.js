@@ -12,6 +12,12 @@ export function accountQuota(output) {
     return {limits, stale, observedAt};
 }
 
+const quotaNumber = new Intl.NumberFormat(undefined, {maximumFractionDigits: 2});
+
+export function usageText({used, limit}) {
+    return `${quotaNumber.format(used)} / ${quotaNumber.format(limit)} used`;
+}
+
 export function percent(value) {
     if (value > 0 && value < 1)
         return '<1%';

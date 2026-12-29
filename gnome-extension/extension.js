@@ -9,7 +9,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {accountQuota, limitName, percent} from './quota.js';
+import {accountQuota, limitName, percent, usageText} from './quota.js';
 
 function findAgent() {
     // The login session may have a different PATH from an interactive shell.
@@ -56,8 +56,7 @@ function limitRow(bucket, stale) {
     setLevel(bar, bucket.remaining_percent, stale);
     row.add_child(bar);
 
-    const format = n => n.toLocaleString(undefined, {maximumSignificantDigits: 8});
-    const usage = `${format(bucket.used)} / ${format(bucket.limit)} used`;
+    const usage = usageText(bucket);
     const reset = timestamp(bucket.resets_at);
     row.add_child(new St.Label({
         text: reset ? `${usage} · Resets ${reset}` : usage, style_class: 'clirelay-detail',
