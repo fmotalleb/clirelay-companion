@@ -1,0 +1,8 @@
+{
+  "uuid": "clirelay-quota@fmotalleb.github.com",
+  "name": "CLIRelay Quota",
+  "description": "Show remaining account quota in the top bar using your local cliagent daemon.",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
+  "url": "https://github.com/fmotalleb/clirelay-companion",
+  "version": 1
+}

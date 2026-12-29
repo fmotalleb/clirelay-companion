@@ -1,0 +1,49 @@
+.clirelay-panel {
+    spacing: 6px;
+}
+
+.clirelay-level {
+    -barlevel-height: 6px;
+    -barlevel-overdrive-color: #ff7866;
+    -barlevel-overdrive-separator-width: 0;
+    -barlevel-active-background-color: #2ec7a3;
+    -barlevel-background-color: rgba(128, 128, 128, 0.35);
+}
+
+.clirelay-panel .clirelay-level {
+    width: 52px;
+    -barlevel-background-color: rgba(255, 255, 255, 0.28);
+}
+
+.clirelay-level.clirelay-low {
+    -barlevel-active-background-color: #ff7866;
+}
+
+.clirelay-level.clirelay-stale {
+    -barlevel-active-background-color: #e5a50a;
+}
+
+.clirelay-menu, .clirelay-rows {
+    spacing: 14px;
+}
+
+.clirelay-scroll {
+    width: 23em;
+    max-height: 24em;
+}
+
+.clirelay-row {
+    spacing: 5px;
+}
+
+.clirelay-heading {
+    spacing: 12px;
+}
+
+.clirelay-strong {
+    font-weight: bold;
+}
+
+.clirelay-detail {
+    font-size: 0.88em;
+}

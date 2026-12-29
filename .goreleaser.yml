@@ -1,6 +1,10 @@
 version: 2
 project_name: cliagent
 
+before:
+  hooks:
+    - zip -j -FS clirelay-quota.shell-extension.zip gnome-extension/metadata.json gnome-extension/extension.js gnome-extension/quota.js gnome-extension/stylesheet.css
+
 builds:
   - main: ./cmd/cliagent
     binary: cliagent
@@ -25,6 +29,10 @@ archives:
 checksum:
   name_template: checksums.txt
   algorithm: sha256
+  extra_files:
+    - glob: clirelay-quota.shell-extension.zip
 
 release:
   prerelease: auto
+  extra_files:
+    - glob: clirelay-quota.shell-extension.zip

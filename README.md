@@ -57,6 +57,16 @@ Both download paths verify the archive against the SHA-256 digest in the release
 
 Background logs are written to `daemon.log` under the agent's user configuration directory. The agent reports unavailable desktop notifications in the event history, which also works in headless sessions.
 
+## GNOME Shell top bar
+
+![CLIRelay Quota on GNOME Shell 51 with example account limits](docs/gnome-quota.png)
+
+Install and enable **CLIRelay Quota** on GNOME Shell 45–51 using `clirelay-quota.shell-extension.zip` from [GitHub Releases](https://github.com/fmotalleb/clirelay-companion/releases). For a manual installation, run `gnome-extensions install clirelay-quota.shell-extension.zip`. If GNOME hasn't discovered the new extension yet, sign out and back in, then enable **CLIRelay Quota** in Extensions.
+
+The extension finds your installed `cliagent` automatically, including in `~/.local/bin`. It runs `cliagent quota --json` on startup, once a minute and when you open the menu. This reads the running daemon's cache using your existing port and vault. No token export or extension settings are needed. Passphrase-only vaults cannot be unlocked from GNOME Shell.
+
+The bar and percentage show the **lowest remaining account quota**. Click the indicator to see each account limit, usage, reset time when available and the last update. Key limits are excluded. The bar turns red below 15% and amber for stale data. A dash means no account quota is available. The extension retries automatically.
+
 ## Codex
 
 Run `cliagent codex configure --mode desktop` to set the active model and provider in the shared Codex configuration. This also changes the defaults for CLI sessions that read the same file. Restart the desktop app and open a new chat.
@@ -101,11 +111,13 @@ The [GitHub Actions workflow](.github/workflows/release.yml) runs when you push 
 
 If the tag exists but no run started, open [Actions → Release](https://github.com/fmotalleb/clirelay-companion/actions/workflows/release.yml), select **Run workflow**, keep `master` as the workflow branch and enter the existing tag in **tag**. The workflow tests and builds the tagged commit, even when `master` has moved on. Leave the tag in place. Pushing an unchanged tag again does not generate a new push event.
 
-To verify packaging locally without publishing, run `goreleaser check` and `goreleaser release --snapshot --clean` with GoReleaser v2.18.0. The second command replaces the contents of `dist/`.
+GoReleaser also packages the GNOME extension as a separate ZIP and includes its digest in `checksums.txt`. To verify packaging locally without publishing, run `goreleaser check` and `goreleaser release --snapshot --clean` with GoReleaser v2.18.0 and Info-ZIP installed. The second command replaces the contents of `dist/` and writes `clirelay-quota.shell-extension.zip` in the repository root.
 
 Release builds embed their version in the Go build tags so the installer can identify an existing binary without executing it. Keep the archive names, version tag and checksum filename in sync with the updater.
 
 ## Build and verify
+
+To build just the extension, run `gnome-extensions pack --force --extra-source=quota.js gnome-extension`. This produces `clirelay-quota@fmotalleb.github.com.shell-extension.zip`. Run its quota tests with `node gnome-extension/quota.test.mjs` using Node.js 22.7 or later.
 
 To include the Linux notification click and dismissal tests, run `CLIAGENT_TEST_BUS=1 dbus-run-session -- go test -race ./...` in a terminal. This uses an isolated D-Bus session and a simulated notification service.
 
