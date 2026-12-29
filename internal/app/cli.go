@@ -76,11 +76,10 @@ const usage = `Usage: cliagent <command> [options]
 `
 
 func (a application) run(ctx context.Context, args []string) error {
-	if len(args) == 0 && !commandInstalled() {
-		fmt.Fprintln(a.err, "cliagent is not installed. Starting setup.")
-		return a.setup(ctx, nil)
+	if len(args) == 0 {
+		return a.bareLaunch(ctx, detectInstallation())
 	}
-	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+	if args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		fmt.Fprint(a.out, usage)
 		return nil
 	}
@@ -147,10 +146,22 @@ func (a application) run(ctx context.Context, args []string) error {
 	}
 }
 
-// Check the installation directories even before a new login picks up PATH.
-// A downloaded copy in the working directory alone is not an installation.
-func commandInstalled() bool {
+func (a application) bareLaunch(ctx context.Context, plan upgradePlan) error {
+	if plan.dest == "" {
+		fmt.Fprintln(a.err, "cliagent is not installed. Starting setup.")
+		return a.setup(ctx, nil)
+	}
+	if update.Newer(plan.target, plan.installed) {
+		return a.runUpgrade(ctx, plan, false)
+	}
+	fmt.Fprint(a.out, usage)
+	return nil
+}
+
+// Prefer the managed user installation even before a new login picks up PATH.
+func detectInstallation() upgradePlan {
 	exe, _ := os.Executable()
+	current := update.Current()
 	user, _ := platform.CommandPath(false)
 	system, _ := platform.CommandPath(true)
 	found, err := exec.LookPath(platform.ExecutableName())
@@ -162,15 +173,15 @@ func commandInstalled() bool {
 			continue
 		}
 		if sameFile(exe, path) {
-			return true
+			return upgradePlan{source: exe, dest: path, installed: current, target: current}
 		}
 		if resolved, err := filepath.EvalSymlinks(path); err == nil {
-			if _, err := update.Installed(resolved); err == nil {
-				return true
+			if installed, err := update.Installed(resolved); err == nil {
+				return upgradePlan{source: exe, dest: resolved, installed: installed, target: current, system: path != user}
 			}
 		}
 	}
-	return false
+	return upgradePlan{}
 }
 
 func (a application) flags(name string) *flag.FlagSet {

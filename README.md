@@ -24,7 +24,7 @@ For a manual install, download the matching archive from [GitHub Releases](https
 
 ## Set up
 
-Run `cliagent setup` to sign in and configure the agent. Once installed, `cliagent` with no arguments shows help.
+Run `cliagent setup` to sign in and configure the agent. With no arguments, cliagent starts setup on first use. If the executable you launched is newer than the installed copy, it follows the normal `upgrade` flow, including the GitHub check and confirmation prompt. Otherwise it shows help. Use `cliagent --help` to skip these checks.
 
 Enter the portal URL, username, and password. The agent accepts an HTTP or HTTPS deployment base or the portal page URL ending in `/manage/apikey-lookup`. It validates the account before saving. The portal password is discarded after sign-in.
 

@@ -1,7 +1,10 @@
 package app
 
 import (
+	"bufio"
 	"bytes"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,4 +66,38 @@ func TestBareLaunch(t *testing.T) {
 	}
 	// No vault or PATH entry is needed for an installed command to show help.
 	expectHelp()
+}
+
+func TestBareLaunchUpgrade(t *testing.T) {
+	original := http.DefaultTransport
+	defer func() { http.DefaultTransport = original }()
+	requests := 0
+	http.DefaultTransport = releaseTransport(func(req *http.Request) (*http.Response, error) {
+		requests++
+		if req.URL.Path != "/repos/fmotalleb/clirelay-companion/releases/latest" {
+			t.Fatalf("unexpected request before confirmation: %s", req.URL)
+		}
+		body := `{"tag_name":"v2.0.0","assets":[{"name":"checksums.txt"},{"name":"cliagent_2.0.0_linux_amd64.tar.gz"},{"name":"cliagent_2.0.0_linux_arm64.tar.gz"}]}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+
+	for _, running := range []string{"v1.0.0", "v1.5.0", ""} {
+		var out, stderr bytes.Buffer
+		a := application{out: &out, err: &stderr}
+		plan := upgradePlan{dest: "installed", installed: "v1.5.0", target: running}
+		if err := a.bareLaunch(t.Context(), plan); err != nil || out.String() != usage || stderr.Len() != 0 || requests != 0 {
+			t.Fatalf("expected only help for %q, got %q %q %v", running, out.String(), stderr.String(), err)
+		}
+	}
+
+	var out, stderr bytes.Buffer
+	a := application{out: &out, err: &stderr, reader: bufio.NewReader(strings.NewReader("n\n"))}
+	plan := upgradePlan{source: "download", dest: "installed", installed: "v1.5.0", target: "v1.6.0"}
+	if err := a.bareLaunch(t.Context(), plan); err != nil {
+		t.Fatal(err)
+	}
+	if requests != 1 || out.Len() != 0 || !strings.Contains(stderr.String(), "to v2.0.0 using the GitHub release") ||
+		!strings.Contains(stderr.String(), "Keeping cliagent v1.5.0") {
+		t.Fatalf("expected one upgrade offer and no help, got %q %q", out.String(), stderr.String())
+	}
 }
