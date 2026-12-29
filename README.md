@@ -38,9 +38,11 @@ For automation, use `cliagent setup --non-interactive --portal https://relay.exa
 
 ## Upgrade
 
-Run `cliagent version` to see the version of the executable you launched. Run `cliagent upgrade` from the installed command to check GitHub for a newer stable release. Review the versions and destination before confirming. Pressing Enter keeps the current installation. Use `--yes` for unattended upgrades or `--system` with appropriate permissions for a Linux installation in `/usr/local/bin`.
+Run `cliagent version` to see the version of the executable you launched. By default, `cliagent upgrade` checks GitHub for the latest stable release even when run from a downloaded copy. If the running copy is outdated, cliagent downloads the newer release after confirmation. Otherwise it uses the running copy. It only replaces the installed command when the selected version is newer.
 
-If you already downloaded a newer release, extract it and run `./cliagent upgrade` on Linux or `.\cliagent.exe upgrade` on Windows from the extracted directory. This uses the local copy and works offline. A newer copy also offers to upgrade the installed command before interactive commands such as `setup`. The upgrade preserves your configuration and restarts an active managed user service. Restart a foreground daemon manually.
+To skip GitHub entirely during the upgrade, extract a downloaded release and run `./cliagent upgrade --offline` on Linux or `.\cliagent.exe upgrade --offline` on Windows. If an online check fails, the installation stays unchanged and you can retry with `--offline`.
+
+Review the versions and destination before confirming. Pressing Enter keeps the current installation. Use `--yes` for unattended upgrades or `--system` with appropriate permissions for a Linux installation in `/usr/local/bin`. A newer copy also offers to upgrade the installed command before interactive commands such as `setup`. The upgrade preserves your configuration and restarts an active managed user service. Restart a foreground daemon manually.
 
 At each daemon startup, including automatic login startup, cliagent checks the public GitHub Releases API once in the background. This check sends no portal credentials. If a newer stable version is available, click the desktop notification to save the matching archive in Downloads. The click only downloads the archive. Extract it and run the upgrade command above to install it. On desktops without notification actions, run `cliagent upgrade` directly.
 

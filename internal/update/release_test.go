@@ -156,3 +156,39 @@ func TestOnlyUnpackExpectedExecutable(t *testing.T) {
 		}
 	}
 }
+
+func TestLatestPublicDownloadFallback(t *testing.T) {
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	for _, tc := range []struct {
+		location string
+		valid    bool
+	}{
+		{releasesURL + "download/v1.2.3/checksums.txt", true},
+		{releasesURL + "download/1.2.3/checksums.txt", true},
+		{releasesURL + "download/v1.2.3-rc.1/checksums.txt", false},
+		{releasesURL + "download/invalid/checksums.txt", false},
+		{"https://other.example/download/v1.2.3/checksums.txt", false},
+	} {
+		http.DefaultTransport = roundTrip(func(req *http.Request) (*http.Response, error) {
+			resp := &http.Response{Request: req, Body: http.NoBody, Header: make(http.Header)}
+			switch req.URL.String() {
+			case latestURL:
+				resp.StatusCode = http.StatusForbidden
+			case releasesURL + "latest/download/checksums.txt":
+				if req.Method != http.MethodHead {
+					t.Fatal("unexpected download")
+				}
+				resp.StatusCode = http.StatusFound
+				resp.Header.Set("Location", tc.location)
+			default:
+				t.Fatalf("unexpected request %s", req.URL)
+			}
+			return resp, nil
+		})
+		got, err := Latest(t.Context())
+		if tc.valid != (err == nil) || tc.valid && (got.Version != "v1.2.3" || got.base+"checksums.txt" != tc.location) {
+			t.Errorf("unexpected fallback for %s: %+v %v", tc.location, got, err)
+		}
+	}
+}

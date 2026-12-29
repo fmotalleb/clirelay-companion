@@ -70,7 +70,8 @@ const usage = `Usage: cliagent <command> [options]
   service install | uninstall | start | stop | status
   codex configure | status | restore
   version                        Print the running binary version
-  upgrade [--yes] [--system]     Upgrade from this binary or GitHub Releases
+  upgrade [--offline] [--yes] [--system]
+                                 Check GitHub or use only this binary offline
   install-command [--system]     Register cliagent on PATH
 `
 
@@ -127,9 +128,9 @@ func (a application) run(ctx context.Context, args []string) error {
 		if dest, err := platform.CommandPath(*system); err == nil {
 			if v, err := update.Installed(dest); err == nil && update.Newer(update.Current(), v) {
 				if *system {
-					return a.upgrade(ctx, []string{"--system"})
+					return a.upgrade(ctx, []string{"--offline", "--system"})
 				}
-				return a.upgrade(ctx, nil)
+				return a.upgrade(ctx, []string{"--offline"})
 			}
 		}
 		if *system {

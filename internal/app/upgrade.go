@@ -22,6 +22,7 @@ type upgradePlan struct {
 
 func (a application) upgrade(ctx context.Context, args []string) error {
 	f := a.flags("upgrade")
+	offline := f.Bool("offline", false, "use only this executable and skip GitHub checks and downloads")
 	yes := f.Bool("yes", false, "approve the upgrade without prompting")
 	system := f.Bool("system", false, "upgrade /usr/local/bin/cliagent on Linux")
 	if err := parse(f, args); err != nil {
@@ -46,26 +47,34 @@ func (a application) upgrade(ctx context.Context, args []string) error {
 		return err
 	}
 	plan := upgradePlan{source: source, dest: dest, installed: installed, target: update.Current(), yes: *yes, system: *system}
-	if !sameFile(source, dest) {
+	return a.runUpgrade(ctx, plan, *offline)
+}
+
+func (a application) runUpgrade(ctx context.Context, plan upgradePlan, offline bool) error {
+	if offline {
 		if plan.target == "" {
 			return errors.New("this development build has no comparable version")
 		}
-		if !update.Newer(plan.target, installed) {
-			fmt.Fprintf(a.out, "Installed cliagent %s is already at least as new as this copy (%s).\n", installed, plan.target)
-			return nil
+	} else {
+		fmt.Fprintln(a.err, "Checking GitHub for a stable cliagent release.")
+		release, err := update.Latest(ctx)
+		if err != nil {
+			return fmt.Errorf("%w. Run cliagent upgrade --offline to use only this executable", err)
 		}
-		return a.applyUpgrade(ctx, plan)
+		// A downloaded copy can itself be out of date. Prefer it only when
+		// it is at least as new as the latest stable release.
+		if plan.target == "" || update.Newer(release.Version, plan.target) {
+			plan.target, plan.release = release.Version, &release
+		}
 	}
-	fmt.Fprintln(a.err, "Checking GitHub for a stable cliagent release.")
-	release, err := update.Latest(ctx)
-	if err != nil {
-		return err
-	}
-	if !update.Newer(release.Version, installed) {
-		fmt.Fprintln(a.out, "cliagent", installed, "is up to date.")
+	if !update.Newer(plan.target, plan.installed) {
+		if offline {
+			fmt.Fprintf(a.out, "Installed cliagent %s is already at least as new as this copy (%s).\n", plan.installed, plan.target)
+		} else {
+			fmt.Fprintln(a.out, "cliagent", plan.installed, "is up to date.")
+		}
 		return nil
 	}
-	plan.target, plan.release = release.Version, &release
 	return a.applyUpgrade(ctx, plan)
 }
 
@@ -216,7 +225,7 @@ func checkRelease(ctx context.Context, log *slog.Logger, installed string) {
 		return
 	}
 	title := "cliagent update downloaded"
-	body = "Extract the archive in Downloads, then run cliagent upgrade from the extracted directory."
+	body = "Extract the archive in Downloads, then run the extracted cliagent with upgrade --offline."
 	if err != nil {
 		log.Warn("update download failed", "error", err)
 		title = "cliagent download failed"

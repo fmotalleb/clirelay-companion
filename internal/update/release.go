@@ -25,9 +25,11 @@ import (
 
 const repo = "fmotalleb/clirelay-companion"
 const latestURL = "https://api.github.com/repos/" + repo + "/releases/latest"
+const releasesURL = "https://github.com/" + repo + "/releases/"
 const sizeLimit = 64 << 20
 
 var ErrNoRelease = errors.New("no stable cliagent release is published")
+var errAPILimited = errors.New("GitHub API access limited")
 
 type Release struct {
 	Version string
@@ -63,6 +65,9 @@ func get(ctx context.Context, address string, limit int64) ([]byte, error) {
 	if address == latestURL && resp.StatusCode == http.StatusNotFound {
 		return nil, ErrNoRelease
 	}
+	if address == latestURL && (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests) {
+		return nil, errAPILimited
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("GitHub update request returned HTTP %d", resp.StatusCode)
 	}
@@ -81,10 +86,41 @@ func Latest(ctx context.Context) (Release, error) {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	b, err := get(ctx, latestURL, 2<<20)
+	if errors.Is(err, errAPILimited) {
+		return latestFromDownload(ctx)
+	}
 	if err != nil {
 		return Release{}, err
 	}
 	return selectRelease(b, runtime.GOOS, runtime.GOARCH)
+}
+
+// GitHub redirects the public latest download to a tag-specific asset. Read
+// only that first redirect so the checksum and archive stay on the same tag.
+func latestFromDownload(ctx context.Context) (Release, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, releasesURL+"latest/download/checksums.txt", nil)
+	if err != nil {
+		return Release{}, err
+	}
+	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return Release{}, err
+	}
+	defer resp.Body.Close()
+	location, err := resp.Location()
+	if err != nil || resp.StatusCode != http.StatusFound {
+		return Release{}, errAPILimited
+	}
+	path, ok := strings.CutPrefix(location.String(), releasesURL+"download/")
+	if !ok || !strings.HasSuffix(path, "/checksums.txt") {
+		return Release{}, errors.New("unexpected GitHub release location")
+	}
+	tag, err := url.PathUnescape(strings.TrimSuffix(path, "/checksums.txt"))
+	if err != nil {
+		return Release{}, err
+	}
+	return platformRelease(tag, runtime.GOOS, runtime.GOARCH)
 }
 
 func selectRelease(b []byte, system, arch string) (Release, error) {
@@ -96,8 +132,27 @@ func selectRelease(b []byte, system, arch string) (Release, error) {
 	if json.Unmarshal(b, &info) != nil {
 		return Release{}, errors.New("invalid GitHub release response")
 	}
-	v := normalize(info.Tag)
-	if info.Draft || info.Prerelease || v == "" || semver.Prerelease(v) != "" {
+	if info.Draft || info.Prerelease {
+		return Release{}, ErrNoRelease
+	}
+	release, err := platformRelease(info.Tag, system, arch)
+	if err != nil {
+		return Release{}, err
+	}
+	var binary, sums bool
+	for _, a := range info.Assets {
+		binary = binary || a.Name == release.Name
+		sums = sums || a.Name == "checksums.txt"
+	}
+	if !binary || !sums {
+		return Release{}, fmt.Errorf("missing %s or checksums.txt in release %s", release.Name, release.Version)
+	}
+	return release, nil
+}
+
+func platformRelease(tag, system, arch string) (Release, error) {
+	v := normalize(tag)
+	if v == "" || semver.Prerelease(v) != "" {
 		return Release{}, ErrNoRelease
 	}
 	suffix := ".tar.gz"
@@ -105,17 +160,9 @@ func selectRelease(b []byte, system, arch string) (Release, error) {
 		suffix = ".zip"
 	}
 	name := "cliagent_" + v[1:] + "_" + system + "_" + arch + suffix
-	var binary, sums bool
-	for _, a := range info.Assets {
-		binary = binary || a.Name == name
-		sums = sums || a.Name == "checksums.txt"
-	}
-	if !binary || !sums {
-		return Release{}, fmt.Errorf("missing %s or checksums.txt in release %s", name, v)
-	}
 	// Construct both URLs from the fixed upstream repository. Never follow
 	// arbitrary asset URLs supplied in the release metadata.
-	return Release{Version: v, Name: name, base: "https://github.com/" + repo + "/releases/download/" + url.PathEscape(info.Tag) + "/"}, nil
+	return Release{Version: v, Name: name, base: releasesURL + "download/" + url.PathEscape(tag) + "/"}, nil
 }
 
 func (r Release) download(ctx context.Context) ([]byte, error) {

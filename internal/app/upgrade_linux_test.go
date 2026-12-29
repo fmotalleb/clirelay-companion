@@ -53,6 +53,60 @@ type releaseTransport func(*http.Request) (*http.Response, error)
 
 func (f releaseTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+func TestUpgradeSource(t *testing.T) {
+	original := http.DefaultTransport
+	defer func() { http.DefaultTransport = original }()
+	// Use a stable upstream v2.0.0 and decline all prompts so any request
+	// for an archive before confirmation fails the test.
+	for _, tc := range []struct {
+		name, running, installed string
+		offline, unavailable     bool
+		want                     string
+	}{
+		{"outdated download", "v1.5.0", "v1.0.0", false, false, "to v2.0.0 using the GitHub release"},
+		{"older than installation", "v1.0.0", "v1.5.0", false, false, "to v2.0.0 using the GitHub release"},
+		{"installed command", "v1.0.0", "v1.0.0", false, false, "to v2.0.0 using the GitHub release"},
+		{"current download", "v2.0.0", "v1.0.0", false, false, "to v2.0.0 and restart"},
+		{"newer download", "v2.1.0", "v1.0.0", false, false, "to v2.1.0 and restart"},
+		{"already current", "v1.0.0", "v2.0.0", false, false, "is up to date"},
+		{"no downgrade", "v2.0.0", "v3.0.0", false, false, "is up to date"},
+		{"offline download", "v1.5.0", "v1.0.0", true, false, "to v1.5.0 and restart"},
+		{"offline installed", "v1.0.0", "v1.0.0", true, false, "at least as new"},
+		{"offline older", "v1.0.0", "v1.5.0", true, false, "at least as new"},
+		{"failed check", "v1.5.0", "v1.0.0", false, true, "upgrade --offline"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := 0
+			http.DefaultTransport = releaseTransport(func(r *http.Request) (*http.Response, error) {
+				requests++
+				if tc.offline || r.URL.String() != "https://api.github.com/repos/fmotalleb/clirelay-companion/releases/latest" {
+					t.Fatalf("unexpected request %s", r.URL)
+				}
+				status := http.StatusOK
+				if tc.unavailable {
+					status = http.StatusServiceUnavailable
+				}
+				body := fmt.Sprintf(`{"tag_name":"v2.0.0","assets":[{"name":"checksums.txt"},{"name":"cliagent_2.0.0_linux_%s.tar.gz"}]}`, runtime.GOARCH)
+				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			var output bytes.Buffer
+			a := application{out: &output, err: &output, reader: bufio.NewReader(strings.NewReader("n\n"))}
+			plan := upgradePlan{source: "download", dest: "installed", installed: tc.installed, target: tc.running}
+			err := a.runUpgrade(t.Context(), plan, tc.offline)
+			if tc.unavailable {
+				if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(output.String(), "Upgrade installed") {
+					t.Fatalf("unexpected failure: %s %v", output.String(), err)
+				}
+			} else if err != nil || !strings.Contains(output.String(), tc.want) {
+				t.Fatalf("unexpected upgrade decision: %s %v", output.String(), err)
+			}
+			if !tc.offline && requests != 1 {
+				t.Fatalf("got %d GitHub checks", requests)
+			}
+		})
+	}
+}
+
 const notificationName = "org.freedesktop.Notifications"
 const notificationPath = "/org/freedesktop/Notifications"
 
