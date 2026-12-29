@@ -150,7 +150,7 @@ func (a application) setup(ctx context.Context, args []string) error {
 		return err
 	}
 	if !o.noninteractive && !a.tty() {
-		return errors.New("use --non-interactive when supplying setup input through stdin")
+		return errors.New("run cliagent setup --non-interactive when supplying setup input through stdin")
 	}
 
 	if o.passphraseStdin && !o.noninteractive {

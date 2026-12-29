@@ -6,7 +6,9 @@
 
 Download the archive for your operating system and architecture from [GitHub Releases](https://github.com/fmotalleb/clirelay-companion/releases). Verify its SHA-256 digest against `checksums.txt` and extract the executable.
 
-Run `cliagent.exe setup` on Windows or `./cliagent setup` on Linux from the downloaded binary. Enter the portal URL, username, and password. The agent accepts an HTTP or HTTPS deployment base or the portal page URL ending in `/manage/apikey-lookup`. It validates the account before saving. The portal password is discarded after sign-in.
+Run `cliagent.exe` on Windows or `./cliagent` on Linux. With no arguments, cliagent starts setup if it cannot find an installed copy. Otherwise it shows help. Use `cliagent --help` to see the commands before installation or `cliagent setup` to run setup again.
+
+Enter the portal URL, username, and password. The agent accepts an HTTP or HTTPS deployment base or the portal page URL ending in `/manage/apikey-lookup`. It validates the account before saving. The portal password is discarded after sign-in.
 
 On first interactive setup, Enter selects **Yes** for Codex CLI, Codex desktop, startup at login and quota monitoring. The separate prompt to store or replace the machine-wide API key also defaults to **Yes** during setup. Review that prompt carefully because other local users may read the key. Passphrase-protected vaults skip automatic startup.
 
@@ -22,7 +24,7 @@ For automation, use `cliagent setup --non-interactive --portal https://relay.exa
 
 Run `cliagent version` to see the version of the executable you launched. Run `cliagent upgrade` from the installed command to check GitHub for a newer stable release. Review the versions and destination before confirming. Pressing Enter keeps the current installation. Use `--yes` for unattended upgrades or `--system` with appropriate permissions for a Linux installation in `/usr/local/bin`.
 
-If you already downloaded a newer release, extract it and run `./cliagent upgrade` on Linux or `.\cliagent.exe upgrade` on Windows from the extracted directory. This uses the local copy and works offline. A newer copy also offers to upgrade the installed command when launched interactively. The upgrade preserves your configuration and restarts an active managed user service. Restart a foreground daemon manually.
+If you already downloaded a newer release, extract it and run `./cliagent upgrade` on Linux or `.\cliagent.exe upgrade` on Windows from the extracted directory. This uses the local copy and works offline. A newer copy also offers to upgrade the installed command before interactive commands such as `setup`. The upgrade preserves your configuration and restarts an active managed user service. Restart a foreground daemon manually.
 
 At each daemon startup, including automatic login startup, cliagent checks the public GitHub Releases API once in the background. This check sends no portal credentials. If a newer stable version is available, click the desktop notification to save the matching archive in Downloads. The click only downloads the archive. Extract it and run the upgrade command above to install it. On desktops without notification actions, run `cliagent upgrade` directly.
 
