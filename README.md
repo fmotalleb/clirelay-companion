@@ -59,13 +59,17 @@ Background logs are written to `daemon.log` under the agent's user configuration
 
 ## GNOME Shell top bar
 
-![CLIRelay Quota on GNOME Shell 51 with example account limits](docs/gnome-quota.png)
+The top bar shows the **lowest remaining account quota**. Click the indicator to see usage, reset times when available, and the last update. Key limits are excluded.
+
+| Current quota | Low quota | Stale data |
+| :---: | :---: | :---: |
+| [![GNOME Shell quota menu showing 39% of the token quota remaining](docs/gnome-quota.png)](docs/gnome-quota.png) | [![Red quota bar with 8% of the token quota remaining](docs/gnome-quota-low.png)](docs/gnome-quota-low.png) | [![Amber quota bars with a warning icon and the last update time](docs/gnome-quota-stale.png)](docs/gnome-quota-stale.png) |
+
+The bar turns red below 15% and amber for stale data. A dash means no account quota is available. The extension retries automatically.
 
 Install and enable **CLIRelay Quota** on GNOME Shell 45–51 using `clirelay-quota.shell-extension.zip` from [GitHub Releases](https://github.com/fmotalleb/clirelay-companion/releases). For a manual installation, run `gnome-extensions install clirelay-quota.shell-extension.zip`. If GNOME hasn't discovered the new extension yet, sign out and back in, then enable **CLIRelay Quota** in Extensions.
 
 The extension finds your installed `cliagent` automatically, including in `~/.local/bin`. It runs `cliagent quota --json` on startup, once a minute and when you open the menu. This reads the running daemon's cache using your existing port and vault. No token export or extension settings are needed. Passphrase-only vaults cannot be unlocked from GNOME Shell.
-
-The bar and percentage show the **lowest remaining account quota**. Click the indicator to see each account limit, usage, reset time when available and the last update. Key limits are excluded. The bar turns red below 15% and amber for stale data. A dash means no account quota is available. The extension retries automatically.
 
 ## Codex
 
