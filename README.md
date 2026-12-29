@@ -67,7 +67,9 @@ The daemon listens at `http://127.0.0.1:18765/api/v1` by default. Every route re
 
 ## Release
 
-The [GitHub Actions workflow](.github/workflows/release.yml) runs on tag pushes. Use a semantic version tag such as `v1.2.3` or `v1.2.3-rc.1`. After the race tests pass, [GoReleaser](.goreleaser.yml) publishes a GitHub Release with Linux `.tar.gz` and Windows `.zip` archives for AMD64 and ARM64, plus `checksums.txt`. Each archive contains one executable. Tags with a prerelease suffix produce GitHub prereleases.
+The [GitHub Actions workflow](.github/workflows/release.yml) runs when you push a version tag such as `v1.2.3`, `1.2.3` or `v1.2.3-rc.1`. Push the workflow to `master` before pushing the tag. After the race tests pass, [GoReleaser](.goreleaser.yml) publishes a GitHub Release with Linux `.tar.gz` and Windows `.zip` archives for AMD64 and ARM64, plus `checksums.txt`. Each archive contains one executable. Tags with a prerelease suffix produce GitHub prereleases.
+
+If the tag exists but no run started, open [Actions → Release](https://github.com/fmotalleb/clirelay-companion/actions/workflows/release.yml), select **Run workflow**, keep `master` as the workflow branch and enter the existing tag in **tag**. The workflow tests and builds the tagged commit, even when `master` has moved on. Leave the tag in place. Pushing an unchanged tag again does not generate a new push event.
 
 To verify packaging locally without publishing, run `goreleaser check` and `goreleaser release --snapshot --clean` with GoReleaser v2.18.0. The second command replaces the contents of `dist/`.
 
