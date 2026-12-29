@@ -67,9 +67,24 @@ The top bar shows the **lowest remaining account quota**. Click the indicator to
 
 The bar turns red below 15% and amber for stale data. A dash means no account quota is available. The extension retries automatically.
 
-Install and enable **CLIRelay Quota** on GNOME Shell 45–51 using `clirelay-quota.shell-extension.zip` from [GitHub Releases](https://github.com/fmotalleb/clirelay-companion/releases). For a manual installation, run `gnome-extensions install clirelay-quota.shell-extension.zip`. If GNOME hasn't discovered the new extension yet, sign out and back in, then enable **CLIRelay Quota** in Extensions.
+On GNOME Shell 45–51, download `clirelay-quota.shell-extension.zip` from [GitHub Releases](https://github.com/fmotalleb/clirelay-companion/releases). Run `gnome-extensions install clirelay-quota.shell-extension.zip` in the download directory, then enable **CLIRelay Quota** in Extensions.
 
 The extension finds your installed `cliagent` automatically, including in `~/.local/bin`. It runs `cliagent quota --json` on startup, once a minute and when you open the menu. This reads the running daemon's cache using your existing port and vault. No token export or extension settings are needed. Passphrase-only vaults cannot be unlocked from GNOME Shell.
+
+### Enable without signing out
+
+If **CLIRelay Quota** is missing from Extensions after a first install, you can register and enable it in the current session using Looking Glass. This workaround uses internal GNOME APIs and was tested on GNOME Shell 51 with Wayland.
+
+1. Press **Alt+F2**, type `lg`, and press **Enter** to open Looking Glass.
+2. In the **Evaluator** tab, paste the following line and press **Enter**.
+
+   ```javascript
+   const u = 'clirelay-quota@fmotalleb.github.com', m = Main.extensionManager; if (!m.lookup(u)) await m.loadExtension(m.createExtensionObject(u, Gio.File.new_for_path(global.userdatadir + '/extensions/' + u), 2)); m.enableExtension(u)
+   ```
+
+3. Press **Esc** to close Looking Glass. The quota indicator should appear in the top bar.
+
+If Looking Glass is unavailable or the command fails, sign out and back in, then enable **CLIRelay Quota** in Extensions.
 
 ## Codex
 
