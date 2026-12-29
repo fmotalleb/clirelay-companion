@@ -2,11 +2,29 @@
 
 `cliagent` signs in to a regular CLIRelay account, polls account and selected Codex key quotas every five minutes, and sends a desktop notification when a quota bucket drops below the configured threshold. The default threshold is 15%.
 
+## Install
+
+Run one command to install the latest stable `cliagent` for your user on AMD64 or ARM64. Both scripts verify the archive against the release's SHA-256 checksum before running `cliagent install-command`.
+
+**Linux (Bash)**
+
+```bash
+(installer=$(curl -fsSL https://raw.githubusercontent.com/fmotalleb/clirelay-companion/master/install.sh) && bash -c "$installer")
+```
+
+**Windows (PowerShell)**
+
+```powershell
+irm https://raw.githubusercontent.com/fmotalleb/clirelay-companion/master/install.ps1 | iex
+```
+
+On Linux, the command installs to `~/.local/bin/cliagent`. If that directory is missing from `PATH`, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile. On Windows, the installer adds `%LOCALAPPDATA%\cliagent\bin` to your user `PATH`. Open a new terminal after installation.
+
+For a manual install, download the matching archive from [GitHub Releases](https://github.com/fmotalleb/clirelay-companion/releases), verify its SHA-256 digest against `checksums.txt` and extract the executable. Run `./cliagent` on Linux or `.\cliagent.exe` on Windows to start setup if no copy is installed. For a system-wide Linux install, run `sudo ./cliagent install-command --system` to install in `/usr/local/bin`.
+
 ## Set up
 
-Download the archive for your operating system and architecture from [GitHub Releases](https://github.com/fmotalleb/clirelay-companion/releases). Verify its SHA-256 digest against `checksums.txt` and extract the executable.
-
-Run `cliagent.exe` on Windows or `./cliagent` on Linux. With no arguments, cliagent starts setup if it cannot find an installed copy. Otherwise it shows help. Use `cliagent --help` to see the commands before installation or `cliagent setup` to run setup again.
+Run `cliagent setup` to sign in and configure the agent. Once installed, `cliagent` with no arguments shows help.
 
 Enter the portal URL, username, and password. The agent accepts an HTTP or HTTPS deployment base or the portal page URL ending in `/manage/apikey-lookup`. It validates the account before saving. The portal password is discarded after sign-in.
 
@@ -15,8 +33,6 @@ On first interactive setup, Enter selects **Yes** for Codex CLI, Codex desktop, 
 Run `cliagent setup` again to edit your settings. The encrypted vault supplies the previous portal, username, port, monitoring settings, startup choice and Codex choices, including No answers. Press Enter to keep a suggested value. Supply your portal password each time. Explicit flags override saved defaults. To remove a previously installed integration, use `cliagent codex restore` or `cliagent service uninstall`.
 
 The agent preserves the URL scheme for portal requests and the Codex gateway. For example, `http://localhost:8317` produces `http://localhost:8317/v1/`. HTTP sends passwords, session tokens, and API keys without transport encryption. Use HTTPS over untrusted networks.
-
-On Windows, setup adds the installed binary's directory to the current user's `PATH`. On Linux, setup installs `~/.local/bin/cliagent`. If your login doesn't include that directory on `PATH`, add it to your login configuration or explicitly run `sudo ./cliagent install-command --system` to install it in `/usr/local/bin`.
 
 For automation, use `cliagent setup --non-interactive --portal https://relay.example --username alice` and supply the portal password on the first line of stdin. On a fresh unattended install, opt in with `--codex-cli`, `--codex-desktop` and `--service`. Later unattended runs reuse saved choices for omitted flags. Use `--monitor=false` to turn off polling, and `--threshold` and `--port` to change the defaults. Run `cliagent setup --help` for all options.
 
