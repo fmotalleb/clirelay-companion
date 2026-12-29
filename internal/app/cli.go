@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -18,16 +19,18 @@ import (
 	"github.com/fmotalleb/clirelay-companion/internal/files"
 	"github.com/fmotalleb/clirelay-companion/internal/localapi"
 	"github.com/fmotalleb/clirelay-companion/internal/platform"
+	"github.com/fmotalleb/clirelay-companion/internal/update"
 	"github.com/fmotalleb/clirelay-companion/internal/vault"
 	"golang.org/x/term"
 )
 
 type application struct {
-	environment func(context.Context, string, string) error
-	dir         string
-	in          *os.File
-	reader      *bufio.Reader
-	out, err    io.Writer
+	startupCheck func(context.Context, *slog.Logger)
+	environment  func(context.Context, string, string) error
+	dir          string
+	in           *os.File
+	reader       *bufio.Reader
+	out, err     io.Writer
 }
 
 func Run(ctx context.Context, args []string, in *os.File, out, errOut io.Writer) int {
@@ -38,11 +41,16 @@ func Run(ctx context.Context, args []string, in *os.File, out, errOut io.Writer)
 		}
 		return 0
 	}
-	a := application{in: in, reader: bufio.NewReaderSize(in, 8192), out: out, err: errOut}
+	a := application{startupCheck: checkForUpdates, in: in, reader: bufio.NewReaderSize(in, 8192), out: out, err: errOut}
 	dir, err := vault.DefaultDir()
 	if err == nil {
 		a.dir = dir
-		err = a.run(ctx, args)
+		if a.tty() {
+			err = a.offerUpgrade(ctx, args)
+		}
+		if err == nil {
+			err = a.run(ctx, args)
+		}
 	}
 	if errors.Is(err, flag.ErrHelp) {
 		return 0
@@ -61,6 +69,8 @@ const usage = `Usage: cliagent <command> [options]
   config show | update | validate | rotate-vault | export-api-token
   service install | uninstall | start | stop | status
   codex configure | status | restore
+  version                        Print the running binary version
+  upgrade [--yes] [--system]     Upgrade from this binary or GitHub Releases
   install-command [--system]     Register cliagent on PATH
 `
 
@@ -71,6 +81,15 @@ func (a application) run(ctx context.Context, args []string) error {
 	}
 	name, args := args[0], args[1:]
 	switch name {
+	case "version", "--version":
+		v := update.Current()
+		if v == "" {
+			v = "development"
+		}
+		fmt.Fprintln(a.out, "cliagent", v)
+		return nil
+	case "upgrade":
+		return a.upgrade(ctx, args)
 	case "setup":
 		return a.setup(ctx, args)
 	case "daemon":
@@ -100,6 +119,14 @@ func (a application) run(ctx context.Context, args []string) error {
 		system := f.Bool("system", false, "install the executable under /usr/local/bin on Linux")
 		if err := parse(f, args); err != nil {
 			return err
+		}
+		if dest, err := platform.CommandPath(*system); err == nil {
+			if v, err := update.Installed(dest); err == nil && update.Newer(update.Current(), v) {
+				if *system {
+					return a.upgrade(ctx, []string{"--system"})
+				}
+				return a.upgrade(ctx, nil)
+			}
 		}
 		if *system {
 			path, err := platform.InstallSystemCommand()
@@ -143,7 +170,14 @@ func parse(f *flag.FlagSet, args []string) error {
 }
 
 func (a application) register() (string, error) {
-	fmt.Fprintln(a.err, "Registering cliagent and updating any previous cliagent installation.")
+	// Setup or service installation must not bypass a declined upgrade.
+	if dest, err := platform.CommandPath(false); err == nil {
+		if v, err := update.Installed(dest); err == nil && v != "" && v != update.Current() {
+			fmt.Fprintf(a.err, "Keeping installed cliagent %s at %s. Use cliagent upgrade to change versions.\n", v, dest)
+			return dest, nil
+		}
+	}
+	fmt.Fprintln(a.err, "Registering cliagent.")
 	bin, err := platform.InstallCommand()
 	if err != nil {
 		return "", err

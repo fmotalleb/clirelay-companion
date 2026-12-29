@@ -18,6 +18,16 @@ On Windows, setup adds the installed binary's directory to the current user's `P
 
 For automation, use `cliagent setup --non-interactive --portal https://relay.example --username alice` and supply the portal password on the first line of stdin. On a fresh unattended install, opt in with `--codex-cli`, `--codex-desktop` and `--service`. Later unattended runs reuse saved choices for omitted flags. Use `--monitor=false` to turn off polling, and `--threshold` and `--port` to change the defaults. Run `cliagent setup --help` for all options.
 
+## Upgrade
+
+Run `cliagent version` to see the version of the executable you launched. Run `cliagent upgrade` from the installed command to check GitHub for a newer stable release. Review the versions and destination before confirming. Pressing Enter keeps the current installation. Use `--yes` for unattended upgrades or `--system` with appropriate permissions for a Linux installation in `/usr/local/bin`.
+
+If you already downloaded a newer release, extract it and run `./cliagent upgrade` on Linux or `.\cliagent.exe upgrade` on Windows from the extracted directory. This uses the local copy and works offline. A newer copy also offers to upgrade the installed command when launched interactively. The upgrade preserves your configuration and restarts an active managed user service. Restart a foreground daemon manually.
+
+At each daemon startup, including automatic login startup, cliagent checks the public GitHub Releases API once in the background. This check sends no portal credentials. If a newer stable version is available, click the desktop notification to save the matching archive in Downloads. The click only downloads the archive. Extract it and run the upgrade command above to install it. On desktops without notification actions, run `cliagent upgrade` directly.
+
+Both download paths verify the archive against the SHA-256 digest in the release's `checksums.txt`. The installer also checks the executable's Go package, platform and version before replacement. Development builds without comparable version metadata cannot be upgraded automatically.
+
 ## Run and inspect
 
 - `cliagent daemon` runs in the foreground. Setup can also enable a Windows logon task or an optional systemd user service on Linux.
@@ -73,6 +83,10 @@ If the tag exists but no run started, open [Actions → Release](https://github.
 
 To verify packaging locally without publishing, run `goreleaser check` and `goreleaser release --snapshot --clean` with GoReleaser v2.18.0. The second command replaces the contents of `dist/`.
 
+Release builds embed their version in the Go build tags so the installer can identify an existing binary without executing it. Keep the archive names, version tag and checksum filename in sync with the updater.
+
 ## Build and verify
+
+To include the Linux notification click and dismissal tests, run `CLIAGENT_TEST_BUS=1 dbus-run-session -- go test -race ./...` in a terminal. This uses an isolated D-Bus session and a simulated notification service.
 
 Use Go 1.27.5 or newer. Build one binary per target with `CGO_ENABLED=0 go build -trimpath -o cliagent ./cmd/cliagent` on Linux or `go build -trimpath -o cliagent.exe ./cmd/cliagent` on Windows. For cross-builds, set `GOOS` to `linux` or `windows` and `GOARCH` to `amd64` or `arm64`. Run `go test -race ./...` on Linux with loopback access to exercise setup, refresh, quota caching, and shutdown against a TLS fixture. Native login tasks, desktop notifications, and a streamed Codex request through a real deployment should also be checked on the target systems before release.

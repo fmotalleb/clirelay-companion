@@ -39,19 +39,31 @@ func SessionBus(ctx context.Context) (*dbus.Conn, error) {
 	return conn, nil
 }
 
-func InstallCommand() (string, error) {
+func CommandPath(system bool) (string, error) {
+	if system {
+		return "/usr/local/bin/cliagent", nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	return installBinary(filepath.Join(home, ".local", "bin", "cliagent"))
+	return filepath.Join(home, ".local", "bin", "cliagent"), nil
+}
+
+func InstallCommand() (string, error) {
+	path, err := CommandPath(false)
+	if err != nil {
+		return "", err
+	}
+	return installBinary(path)
 }
 
 func InstallSystemCommand() (string, error) {
 	if os.Geteuid() != 0 {
 		return "", errors.New("run install-command --system as root to install in /usr/local/bin")
 	}
-	return installBinary("/usr/local/bin/cliagent")
+	path, _ := CommandPath(true)
+	return installBinary(path)
 }
 
 const unitName = "cliagent.service"

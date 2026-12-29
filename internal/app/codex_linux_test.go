@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -70,13 +71,21 @@ func TestConfigureWhileDaemonIsRunning(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	daemon := application{dir: dir, err: io.Discard, out: io.Discard}
+	checks := 0
+	daemon := application{dir: dir, err: io.Discard, out: io.Discard, startupCheck: func(ctx context.Context, _ *slog.Logger) {
+		checks++
+		// Simulate waiting for a notification click across vault reloads.
+		<-ctx.Done()
+	}}
 	done := make(chan error, 1)
 	go func() { done <- daemon.daemon(ctx, false) }()
 	defer func() {
 		cancel()
 		if err := <-done; err != nil {
 			t.Error(err)
+		}
+		if checks != 1 {
+			t.Errorf("got %d startup update checks, want one", checks)
 		}
 	}()
 	client := localapi.New(port, data.Token)

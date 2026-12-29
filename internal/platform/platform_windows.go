@@ -32,13 +32,24 @@ var (
 	windowHandle       atomic.Uintptr
 )
 
-func InstallCommand() (string, error) {
+func CommandPath(system bool) (string, error) {
+	if system {
+		return "", errors.New("use current-user command installation on Windows")
+	}
 	dir, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, 0)
 	if err != nil {
 		return "", err
 	}
-	dir = filepath.Join(dir, "cliagent", "bin")
-	exe, err := installBinary(filepath.Join(dir, ExecutableName()))
+	return filepath.Join(dir, "cliagent", "bin", ExecutableName()), nil
+}
+
+func InstallCommand() (string, error) {
+	pathname, err := CommandPath(false)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Dir(pathname)
+	exe, err := installBinary(pathname)
 	if err != nil {
 		return "", err
 	}
@@ -391,6 +402,10 @@ type notifyData struct {
 }
 
 func Notify(ctx context.Context, title, body string) error {
+	return showNotification(ctx, title, body, 1)
+}
+
+func showNotification(ctx context.Context, title, body string, id uint32) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -398,7 +413,12 @@ func Notify(ctx context.Context, title, body string) error {
 	if handle == 0 {
 		return errors.New("Windows notification session unavailable")
 	}
-	data := notifyData{Window: handle, ID: 1, Flags: 0x2 | 0x4 | 0x10, InfoFlags: 2}
+	data := notifyData{Window: handle, ID: id, Flags: 0x2 | 0x4 | 0x10, InfoFlags: 2}
+	if id == updateIcon {
+		data.Flags |= 1 // NIF_MESSAGE
+		data.Callback = updateMessage
+		data.InfoFlags = 1
+	}
 	data.Size = uint32(unsafe.Sizeof(data))
 	data.Icon, _, _ = user32.NewProc("LoadIconW").Call(0, 32516)
 	copy(data.Tip[:], windows.StringToUTF16("CLIRelay Companion"))
@@ -456,6 +476,14 @@ func runMessageWindow(cancel context.CancelFunc, ready chan<- uintptr, done chan
 	def := user32.NewProc("DefWindowProcW")
 	proc := windows.NewCallback(func(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 		switch msg {
+		case updateMessage:
+			if wparam == updateIcon && lparam == 0x405 { // NIN_BALLOONUSERCLICK
+				select {
+				case updateClicked <- struct{}{}:
+				default:
+				}
+			}
+			return 0
 		case 0x0011:
 			return 1 // WM_QUERYENDSESSION
 		case 0x0016: // WM_ENDSESSION
@@ -466,6 +494,8 @@ func runMessageWindow(cancel context.CancelFunc, ready chan<- uintptr, done chan
 		case 0x0010: // WM_CLOSE
 			data := notifyData{Window: hwnd, ID: 1}
 			data.Size = uint32(unsafe.Sizeof(data))
+			notifyIcon.Call(2, uintptr(unsafe.Pointer(&data)))
+			data.ID = updateIcon
 			notifyIcon.Call(2, uintptr(unsafe.Pointer(&data)))
 			user32.NewProc("DestroyWindow").Call(hwnd)
 			return 0

@@ -8,7 +8,9 @@ builds:
       - CGO_ENABLED=0
     goos: [linux, windows]
     goarch: [amd64, arm64]
-    flags: [-trimpath]
+    flags:
+      - -trimpath
+      - '-tags=cliagent_version_{{ .Version }}'
     ldflags: [-s -w]
 
 archives:

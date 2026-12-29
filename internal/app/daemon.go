@@ -66,6 +66,18 @@ func (a application) daemon(ctx context.Context, background bool) error {
 	var server *http.Server
 	var port int
 	var retryAt time.Time
+	// Run once per daemon lifetime, outside the configuration reload loop.
+	if a.startupCheck != nil {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			a.startupCheck(ctx, log)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+	}
 	defer func() {
 		if server != nil {
 			stopServer(server, log)

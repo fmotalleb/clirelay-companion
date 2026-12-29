@@ -2,13 +2,12 @@ package platform
 
 import (
 	"crypto/sha256"
-	"debug/buildinfo"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 
-	"github.com/fmotalleb/clirelay-companion/internal/files"
+	"github.com/fmotalleb/clirelay-companion/internal/update"
 )
 
 var ErrEnvironmentExists = errors.New("machine-wide CLIRELAY_API_KEY already exists")
@@ -34,6 +33,10 @@ func installBinary(dest string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return InstallBinary(source, dest)
+}
+
+func InstallBinary(source, dest string) (string, error) {
 	origin, err := os.Stat(source)
 	if err != nil {
 		return "", err
@@ -49,12 +52,18 @@ func installBinary(dest string) (string, error) {
 				return dest, nil
 			}
 		}
-		if !existing.Mode().IsRegular() {
-			return "", errors.New("the command destination is not a regular file")
+		v, err := update.Installed(dest)
+		if err != nil {
+			return "", err
 		}
-		info, err := buildinfo.ReadFile(dest)
-		if err != nil || info.Path != "github.com/fmotalleb/clirelay-companion/cmd/cliagent" {
-			return "", errors.New("the command destination is occupied by another program")
+		if v != "" {
+			next, err := update.Installed(source)
+			if err != nil {
+				return "", err
+			}
+			if next == "" || update.Newer(v, next) {
+				return "", errors.New("refusing to downgrade installed cliagent " + v)
+			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
@@ -62,7 +71,7 @@ func installBinary(dest string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
 		return "", err
 	}
-	if err := files.Copy(source, dest); err != nil {
+	if err := copyExecutable(source, dest); err != nil {
 		return "", err
 	}
 	return dest, nil
